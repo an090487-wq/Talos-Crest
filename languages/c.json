@@ -3,7 +3,7 @@
   "name": "C",
   "extensions": [".c"],
   "lsp": { "command": "clangd", "args": [] },
-  "run": "gcc {file} -o /tmp/talos_c_out && /tmp/talos_c_out",
-  "build": "gcc {file} -o a.out",
+  "run": "gcc {file} -o {output} && {output}",
+  "build": "gcc {file} -o {output}",
   "paths": []
 }

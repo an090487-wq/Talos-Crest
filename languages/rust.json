@@ -1,0 +1,9 @@
+{
+  "id": "rust",
+  "name": "Rust",
+  "extensions": [".rs"],
+  "lsp": { "command": "rust-analyzer", "args": [] },
+  "run": "rustc {file} -o {output} && {output}",
+  "build": "rustc {file} -o {output}",
+  "paths": []
+}

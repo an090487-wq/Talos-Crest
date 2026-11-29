@@ -10,7 +10,9 @@ remains fully offline.
 From a repository checkout, run `./scripts/verify-release.sh` to check every
 published hash below, including the newest timestamped copy of each artifact.
 Desktop runs also accept typed input in the Output panel, so programs that call
-`input()` work instead of failing with EOF. An interface-size selector keeps
+`input()` or `scanf()` work instead of failing with EOF. Built-in run commands
+cover Python, JavaScript, C, C++, Rust, Go, Java, Bash, PHP, and Ruby; install
+the matching toolchain and keep it in `PATH`. An interface-size selector keeps
 shell text and controls readable without changing the editor's monospace font.
 The Source Control button now opens an integrated Git pane with status, diffs,
 staging, commits, branches, history, and explicit remote sync. Ctrl+Enter in its
@@ -70,7 +72,7 @@ File: `appimage/TalosCrest-Linux-x86_64.AppImage`
 - Not an ARM/Raspberry Pi or Alpine/musl build.
 
 SHA-256:
-`9b7aa9a197900ea0f7382fb878bc4feb3a7ecf4eb5fb10fb99ef7b10a46d71e5`
+`619c3baa82a4c957971955714a390966b62448229bc1ed6bbdfa6846e99ef166`
 
 Examples of Linux releases that meet the current glibc floor: Ubuntu 24.04+,
 Linux Mint 22+, Pop!_OS 24.04+, Debian 13+, Fedora 39+, Arch Linux, Manjaro,
@@ -87,7 +89,7 @@ File: `windows/TalosCrest-Windows-x64-portable.zip`
 - Not an ARM Windows build.
 
 SHA-256:
-`657f7df2f8af4543cfba73f10551ed346a4d48b572ec1b67cf601c13eeadf92e`
+`c82cd12017121e801d796d894fa0b3d1eea5dfcc3a07a29a20be151ab4e8aa04`
 
 ## Android
 

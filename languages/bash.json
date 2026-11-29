@@ -1,0 +1,9 @@
+{
+  "id": "bash",
+  "name": "Bash",
+  "extensions": [".sh", ".bash"],
+  "lsp": { "command": "bash-language-server", "args": ["start"] },
+  "run": "bash {file}",
+  "build": null,
+  "paths": []
+}

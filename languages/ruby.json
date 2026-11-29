@@ -1,0 +1,9 @@
+{
+  "id": "ruby",
+  "name": "Ruby",
+  "extensions": [".rb"],
+  "lsp": { "command": "solargraph", "args": ["stdio"] },
+  "run": "ruby {file}",
+  "build": null,
+  "paths": []
+}

@@ -1,0 +1,9 @@
+{
+  "id": "java",
+  "name": "Java",
+  "extensions": [".java"],
+  "lsp": { "command": "jdtls", "args": [] },
+  "run": "java {file}",
+  "build": "javac {file}",
+  "paths": []
+}

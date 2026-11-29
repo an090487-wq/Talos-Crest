@@ -2345,7 +2345,7 @@ async function runFile() {
     showTab("output");
     $("output").textContent = "";
     appendOut(
-      `${(extension ?? "This").toUpperCase()} is a data file, not runnable source. Open a .py, .js, .c, .cpp, or .java file, or choose a run language.\n`,
+      `${(extension ?? "This").toUpperCase()} is a data file, not runnable source. Open a .py, .js, .c, .cpp, .rs, .go, .java, .sh, .php, or .rb file, or choose a run language.\n`,
       "err"
     );
     return;
@@ -2355,7 +2355,12 @@ async function runFile() {
     extension === "js" || extension === "mjs" ? "javascript" :
     extension === "c" ? "c" :
     extension === "cpp" || extension === "cc" || extension === "cxx" ? "cpp" :
+    extension === "rs" ? "rust" :
+    extension === "go" ? "go" :
     extension === "java" ? "java" :
+    extension === "sh" || extension === "bash" ? "bash" :
+    extension === "php" ? "php" :
+    extension === "rb" ? "ruby" :
     null;
   const language =
     selectedLanguage === "auto"
@@ -2368,8 +2373,9 @@ async function runFile() {
   const t0 = performance.now();
 
   if (android) {
-    if (!language) {
-      appendOut("Choose a run language, or use a file with a .py, .js, .c, .cpp, or .java extension. Use Preview for HTML.\n", "err");
+    const androidLanguages = new Set(["python", "javascript", "c", "cpp", "java"]);
+    if (!language || !androidLanguages.has(language)) {
+      appendOut("Choose a run language, or use a file with a .py, .js, .c, .cpp, or .java extension. The Termux runner supports Python, JavaScript, C, C++, and Java only. Use Preview for HTML.\n", "err");
       return;
     }
     appendOut("Running locally with Termux...\n", "dim");
@@ -3305,7 +3311,7 @@ void isAndroid()
       $("window-controls").classList.add("hidden");
       refreshTitle();
       runButton.textContent = "▶ Run";
-      runButton.title = "Run Python, C, C++, or Java locally through Termux.";
+      runButton.title = "Run Python, JavaScript, C, C++, or Java locally through Termux.";
     }
   })
   .catch((e: unknown) => {

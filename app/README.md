@@ -8,11 +8,12 @@ mentor **Sagar Morde**. This project is dedicated in their honor. See the root
 [MIT License](../LICENSE) for reuse terms.
 
 Talos is a code editor with diagnostics, PDF viewing, extensions, templates, and
-code execution. The Android app can run Python, JavaScript, C, C++, and Java
-programs locally through Termux, and preview HTML with inline CSS and JavaScript
-in the app. Code is sent to the installed Termux app on the same phone, not
-uploaded to an online runner. Desktop builds continue to use Talos's configured
-language commands.
+code execution. Desktop builds run Python 3, JavaScript/Node, C/GCC, C++/G++,
+Rust, Go, Java 11+, Bash, PHP, and Ruby from bundled language configs. The
+Android app can run Python, JavaScript, C, C++, and Java programs locally through
+Termux, and preview HTML with inline CSS and JavaScript in the app. Code is sent
+to the installed Termux app on the same phone, not uploaded to an online runner.
+Desktop runs use the matching local toolchain in `PATH`.
 
 ## Workspace appearance
 
@@ -511,7 +512,10 @@ rules, and IPC surface. No Chronicle work runs on the editor UI thread.
 
 Talos Crest does not require an account, cloud service, or network connection.
 The AppImage bundles the frontend, language configs, and WebKitGTK/GTK runtime;
-it does not need Node.js or npm on the target machine. It still uses the host
+it does not need Node.js or npm to render the UI. Running source needs the
+matching host toolchain (`python3`, `node`, `gcc`, `g++`, `rustc`, `go`, `java`,
+`bash`, `php`, or `ruby`) in `PATH`. Compiled languages use a unique temporary
+output path, so read-only source folders stay untouched. It still uses the host
 C library, so the current x86_64 build requires glibc 2.38 or newer. Settings
 and extension state use `XDG_CONFIG_HOME` when set (otherwise
 `~/.config/talos`). Project operations are

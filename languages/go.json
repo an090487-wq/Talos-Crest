@@ -1,0 +1,9 @@
+{
+  "id": "go",
+  "name": "Go",
+  "extensions": [".go"],
+  "lsp": { "command": "gopls", "args": [] },
+  "run": "go run {file}",
+  "build": null,
+  "paths": []
+}

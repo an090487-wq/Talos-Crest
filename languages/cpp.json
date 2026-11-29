@@ -1,0 +1,9 @@
+{
+  "id": "cpp",
+  "name": "C++",
+  "extensions": [".cpp", ".cc", ".cxx"],
+  "lsp": { "command": "clangd", "args": [] },
+  "run": "g++ {file} -o {output} && {output}",
+  "build": "g++ {file} -o {output}",
+  "paths": []
+}

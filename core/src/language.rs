@@ -1,7 +1,11 @@
 //! Language registry: loads one JSON config per language.
 
 use serde::Deserialize;
-use std::{fs, io, path::Path};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LspConfig {
@@ -26,12 +30,61 @@ pub struct Language {
     pub paths: Vec<String>,
 }
 
+fn quote_path(path: &str, windows: bool) -> String {
+    if windows {
+        format!("\"{}\"", path.replace('"', "\"\""))
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    }
+}
+
+fn safe_stem(value: &str) -> String {
+    let cleaned: String = value
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .take(24)
+        .collect();
+    if cleaned.is_empty() {
+        "main".to_string()
+    } else {
+        cleaned
+    }
+}
+
 impl Language {
-    /// Builds the shell command to run `file`, replacing `{file}` with a quoted path.
+    /// Builds the shell command to run `file`, replacing `{file}` with a quoted
+    /// path and `{output}` with a unique temporary executable path.
     pub fn run_command(&self, file: &Path) -> Option<String> {
+        self.render_command(file, &self.temporary_output_path(file), cfg!(windows))
+    }
+
+    fn temporary_output_path(&self, file: &Path) -> PathBuf {
+        let language = safe_stem(&self.id);
+        let source = safe_stem(&file.file_stem().unwrap_or_default().to_string_lossy());
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let name = format!(
+            "talos_{}_{}_{}_{}{}",
+            language,
+            source,
+            std::process::id(),
+            nonce,
+            std::env::consts::EXE_SUFFIX
+        );
+        std::env::temp_dir().join(name)
+    }
+
+    fn render_command(&self, file: &Path, output: &Path, windows: bool) -> Option<String> {
         let template = self.run.as_ref()?;
-        let quoted = format!("'{}'", file.to_string_lossy().replace('\'', "'\\''"));
-        Some(template.replace("{file}", &quoted))
+        let quoted_file = quote_path(&file.to_string_lossy(), windows);
+        let quoted_output = quote_path(&output.to_string_lossy(), windows);
+        Some(
+            template
+                .replace("{file}", &quoted_file)
+                .replace("{output}", &quoted_output),
+        )
     }
 }
 
@@ -95,13 +148,18 @@ mod tests {
             build: None,
             paths: vec![],
         };
-        Registry { languages: vec![lang] }
+        Registry {
+            languages: vec![lang],
+        }
     }
 
     #[test]
     fn detects_by_extension() {
         let r = sample();
-        assert_eq!(r.detect(&PathBuf::from("a/b/main.PY")).unwrap().id, "python");
+        assert_eq!(
+            r.detect(&PathBuf::from("a/b/main.PY")).unwrap().id,
+            "python"
+        );
         assert!(r.detect(&PathBuf::from("notes.txt")).is_none());
     }
 
@@ -114,5 +172,66 @@ mod tests {
             .run_command(&PathBuf::from("my file.py"))
             .unwrap();
         assert_eq!(cmd, "python3 'my file.py'");
+    }
+
+    #[test]
+    fn command_templates_expand_output_with_platform_quotes() {
+        let lang = Language {
+            id: "cpp".into(),
+            name: "C++".into(),
+            extensions: vec![".cpp".into()],
+            lsp: None,
+            run: Some("g++ {file} -o {output} && {output}".into()),
+            build: None,
+            paths: vec![],
+        };
+        let unix = lang
+            .render_command(
+                &PathBuf::from("/tmp/my file.cpp"),
+                &PathBuf::from("/tmp/talos out"),
+                false,
+            )
+            .unwrap();
+        assert_eq!(
+            unix,
+            "g++ '/tmp/my file.cpp' -o '/tmp/talos out' && '/tmp/talos out'"
+        );
+
+        let windows = lang
+            .render_command(
+                &PathBuf::from(r"C:\my file.cpp"),
+                &PathBuf::from(r"C:\talos out.exe"),
+                true,
+            )
+            .unwrap();
+        assert_eq!(
+            windows,
+            r#"g++ "C:\my file.cpp" -o "C:\talos out.exe" && "C:\talos out.exe""#
+        );
+    }
+
+    #[test]
+    fn bundled_languages_cover_all_desktop_runners() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../languages");
+        let registry = Registry::load_dir(&dir).unwrap();
+        for id in [
+            "c",
+            "cpp",
+            "rust",
+            "go",
+            "java",
+            "python",
+            "javascript",
+            "bash",
+            "php",
+            "ruby",
+        ] {
+            let lang = registry.by_id(id).unwrap_or_else(|| panic!("missing {id}"));
+            assert!(lang.run.as_ref().is_some_and(|run| !run.is_empty()));
+        }
+        for id in ["c", "cpp", "rust"] {
+            let run = registry.by_id(id).unwrap().run.as_deref().unwrap();
+            assert!(run.contains("{output}"), "{id} must use a temp output");
+        }
     }
 }

@@ -1,0 +1,9 @@
+{
+  "id": "php",
+  "name": "PHP",
+  "extensions": [".php"],
+  "lsp": { "command": "phpactor", "args": ["language-server"] },
+  "run": "php {file}",
+  "build": null,
+  "paths": []
+}
