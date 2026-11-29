@@ -42,9 +42,17 @@ text prompt and confirmation now uses a normal in-app dialog instead of a
 blocking native browser modal, including Canvas layer renaming, Explorer file
 actions, and Source Control discard.
 
-Canvas no longer inherits blue grid, snapping, or center-guide settings from
-older sessions, so opened images start without overlay lines; any grid or guide
-overlay you enable now uses a neutral theme color instead of blue. The shell now
+The editor gutter and syntax rows now share the same line height and a single
+top offset, so line numbers, the active-line indicator, and highlighted code
+stay on the same baseline at every editor font size. Canvas no longer inherits
+blue grid, snapping, or center-guide settings from older sessions, so opened
+images start without overlay lines; any grid or guide overlay you enable now
+uses a neutral theme color instead of blue. Canvas now
+includes local image optimization for software logos, CSS assets, and photos:
+transparent-edge trim, border-background cleanup with safe padding, edge-aware
+denoise/unsharp cleanup, Lanczos resampling for 2×/3×/4× upscales, precise resize
+and crop, and a multi-density 1×/2×/3× export set. These operations stay on the
+device, work across layers, and remain undoable. The shell now
 uses one compact brand in the title bar, names the active file there, keeps the
 command search accurately labelled, separates Explorer project controls from
 fullscreen graph controls, shows content-search results inside the docked
@@ -62,7 +70,7 @@ File: `appimage/TalosCrest-Linux-x86_64.AppImage`
 - Not an ARM/Raspberry Pi or Alpine/musl build.
 
 SHA-256:
-`344041dbb0cf4145d6e9db685a5acd63a1b9532cde06489217cf416e1f6389e9`
+`9b7aa9a197900ea0f7382fb878bc4feb3a7ecf4eb5fb10fb99ef7b10a46d71e5`
 
 Examples of Linux releases that meet the current glibc floor: Ubuntu 24.04+,
 Linux Mint 22+, Pop!_OS 24.04+, Debian 13+, Fedora 39+, Arch Linux, Manjaro,
@@ -79,7 +87,7 @@ File: `windows/TalosCrest-Windows-x64-portable.zip`
 - Not an ARM Windows build.
 
 SHA-256:
-`903d4f72d6bf9ca468d41ebecf88106acadbbe2915f0ac4f26d64fa662dad06e`
+`657f7df2f8af4543cfba73f10551ed346a4d48b572ec1b67cf601c13eeadf92e`
 
 ## Android
 

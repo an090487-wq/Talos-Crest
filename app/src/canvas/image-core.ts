@@ -446,6 +446,14 @@ export function normalizeExportPath(path: string, mime: string): string {
   return path.replace(/\.[^./\\]+$/, `.${extension}`);
 }
 
+/** Adds a density suffix before the extension: logo.png → logo@2x.png. */
+export function exportPathWithScale(path: string, scale: number): string {
+  const density = Math.round(finite(scale, 1));
+  if (density <= 1) return path;
+  const match = path.match(/^(.*)(\.[^./\\]+)$/);
+  return match ? `${match[1]}@${density}x${match[2]}` : `${path}@${density}x`;
+}
+
 export interface AssetPreset {
   id: string;
   label: string;

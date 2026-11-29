@@ -39,6 +39,7 @@ const {
   constrainShape,
   constrainSquare,
   exportExtensionForMime,
+  exportPathWithScale,
   hexToRgb,
   isImagePath,
   isValidDocumentSize,
@@ -57,11 +58,36 @@ const {
   NEUTRAL_GRADING,
   applyFilter,
   applyGrading,
+  cleanupLogoPixels,
+  cropWithPaddingPixels,
+  denoisePixels,
   exposureMultiplier,
   extractPalette,
   isNeutralGrading,
+  lanczosResize,
   normalizeGrading,
+  photoCleanupPixels,
+  removeBackgroundPixels,
+  trimBounds,
+  trimPixels,
+  unsharpPixels,
+  upscalePixels,
 } = pixelsModule.exports;
+
+function pixelImage(width, height, paint) {
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const [r, g, b, a] = paint(x, y);
+      const offset = (y * width + x) * 4;
+      data[offset] = r;
+      data[offset + 1] = g;
+      data[offset + 2] = b;
+      data[offset + 3] = a;
+    }
+  }
+  return { width, height, data };
+}
 
 test("crop rectangles stay inside the image and keep at least one pixel", () => {
   assert.deepEqual(clampRect({ x: -20, y: -20, width: 500, height: 500 }, 200, 100), {
@@ -406,4 +432,81 @@ test("typed canvas text survives tool changes and click-away", () => {
   assert.doesNotMatch(setTool, /hideTextInput\(\);/);
   assert.match(pointerDown, /commitText\(\);\n    startText\(point\);/);
   assert.match(ui, /input\("canvas-text-input"\)\.addEventListener\("blur", \(\) => commitText\(\)\)/);
+});
+
+test("transparent-edge trim finds the occupied bounds", () => {
+  const image = pixelImage(5, 5, (x, y) => (
+    x >= 1 && x <= 3 && y >= 2 && y <= 3 ? [10, 20, 30, 255] : [0, 0, 0, 0]
+  ));
+  assert.deepEqual(trimBounds(image, 4), { x: 1, y: 2, width: 3, height: 2 });
+  const trimmed = trimPixels(image, 4);
+  assert.equal(trimmed.width, 3);
+  assert.equal(trimmed.height, 2);
+  assert.equal(trimmed.data[0], 10);
+  assert.deepEqual(trimBounds(pixelImage(2, 2, () => [0, 0, 0, 0]), 4), null);
+  const sharedCrop = cropWithPaddingPixels(image, { x: 1, y: 2, width: 3, height: 2 }, 1);
+  assert.equal(sharedCrop.width, 5);
+  assert.equal(sharedCrop.height, 4);
+  assert.equal(sharedCrop.data[((1 + 1) * 5 + (1 + 1)) * 4], 10);
+});
+
+test("logo cleanup removes border background and restores safe padding", () => {
+  const image = pixelImage(7, 7, (x, y) => (
+    x >= 2 && x <= 4 && y >= 2 && y <= 4 ? [220, 30, 40, 255] : [255, 255, 255, 255]
+  ));
+  const cleaned = removeBackgroundPixels(image, 18);
+  assert.equal(cleaned.data[0 * 7 * 4 + 3], 0);
+  assert.equal(cleaned.data[(3 * 7 + 3) * 4 + 3], 255);
+  const padded = cleanupLogoPixels(image, 18, 2);
+  assert.equal(padded.width, 7);
+  assert.equal(padded.height, 7);
+  assert.equal(padded.data[(3 * 7 + 3) * 4 + 3], 255);
+  assert.equal(padded.data[0], 0);
+});
+
+test("photo cleanup and Lanczos upscale stay bounded and preserve alpha", () => {
+  const image = pixelImage(3, 3, (x, y) => [(x + 1) * 40, (y + 1) * 30, 80, 255]);
+  assert.equal(denoisePixels(image, 30).data.length, image.data.length);
+  assert.equal(unsharpPixels(image, 30).data[(1 * 3 + 1) * 4 + 2], 80);
+  const cleaned = photoCleanupPixels(image, 20, 30);
+  assert.equal(cleaned.width, 3);
+  assert.equal(cleaned.data[(1 * 3 + 1) * 4 + 3], 255);
+  const resized = lanczosResize(image, 6, 6);
+  assert.equal(resized.width, 6);
+  assert.equal(resized.height, 6);
+  assert.equal(resized.data.length, 6 * 6 * 4);
+  assert.equal(resized.data[(3 * 6 + 3) * 4 + 3], 255);
+  assert.equal(upscalePixels(image, 9, 9, 20, 30).width, 9);
+});
+
+test("multi-density export paths add suffixes before the extension", () => {
+  assert.equal(exportPathWithScale("/tmp/logo.png", 1), "/tmp/logo.png");
+  assert.equal(exportPathWithScale("/tmp/logo.png", 2), "/tmp/logo@2x.png");
+  assert.equal(exportPathWithScale("C:\\assets\\icon.webp", 3), "C:\\assets\\icon@3x.webp");
+  assert.equal(exportPathWithScale("no-extension", 2), "no-extension@2x");
+});
+
+test("Canvas optimization controls and worker requests are wired", () => {
+  const ui = readFileSync(resolve(appDir, "src/canvas/canvas-ui.ts"), "utf8");
+  const worker = readFileSync(resolve(appDir, "src/canvas/image-worker.ts"), "utf8");
+  const requests = readFileSync(resolve(appDir, "src/canvas/image-requests.ts"), "utf8");
+  const html = readFileSync(resolve(appDir, "index.html"), "utf8");
+  assert.match(requests, /type: "trim"/);
+  assert.match(requests, /type: "cleanupLogo"/);
+  assert.match(requests, /type: "photoCleanup"/);
+  assert.match(requests, /type: "upscale"/);
+  assert.match(requests, /type: "cropPad"/);
+  for (const operation of ["trim", "cleanupLogo", "photoCleanup", "upscale", "cropPad"]) {
+    assert.match(worker, new RegExp(`case "${operation}":`));
+  }
+  for (const id of [
+    "canvas-trim", "canvas-cleanup-logo", "canvas-cleanup-photo", "canvas-apply-upscale",
+    "canvas-upscale-width", "canvas-upscale-height", "canvas-export-multiscale",
+  ]) {
+    assert.match(html, new RegExp(`id="${id}"`));
+    assert.match(ui, new RegExp(`\\$\\("${id}"\\)|input\\("${id}"\\)`));
+  }
+  assert.match(ui, /exportPathWithScale\(normalized, scale\)/);
+  assert.match(ui, /const scales = multiDensity \? \[1, 2, 3\] : \[1\];/);
+  assert.match(ui, /encodeExportBitmap\(bitmap, item\.size, mime, quality, background\)/);
 });

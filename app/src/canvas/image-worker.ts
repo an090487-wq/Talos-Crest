@@ -3,7 +3,10 @@
 // All pixel math comes from image-pixels.ts so the fallback cannot drift.
 
 import { fitWithin, MAX_DOCUMENT_PIXELS } from "./image-core";
-import { applyFilter, applyGrading, BLUR_CSS, boxBlurPixels, extractPalette } from "./image-pixels";
+import {
+  applyFilter, applyGrading, BLUR_CSS, boxBlurPixels, cleanupLogoPixels, cropWithPaddingPixels,
+  extractPalette, photoCleanupPixels, trimPixels, upscalePixels,
+} from "./image-pixels";
 import type { ImageRequest, WorkerRequest } from "./image-requests";
 
 interface WorkerScope {
@@ -186,6 +189,62 @@ function process(request: ImageRequest): ProcessResult {
           ctx.putImageData(new ImageData(result.data, result.width, result.height), 0, 0);
         }
         return { bitmap: canvas.transferToImageBitmap() };
+      });
+    case "trim":
+      return withBitmap(request.bitmap, (bitmap) => {
+        validateBitmap(bitmap);
+        const canvas = canvasFor(bitmap.width, bitmap.height);
+        const ctx = context(canvas);
+        ctx.drawImage(bitmap, 0, 0);
+        const result = trimPixels(pixels(ctx, canvas.width, canvas.height), request.threshold);
+        const output = canvasFor(result.width, result.height);
+        context(output).putImageData(new ImageData(result.data, result.width, result.height), 0, 0);
+        return { bitmap: output.transferToImageBitmap() };
+      });
+    case "cleanupLogo":
+      return withBitmap(request.bitmap, (bitmap) => {
+        validateBitmap(bitmap);
+        const canvas = canvasFor(bitmap.width, bitmap.height);
+        const ctx = context(canvas);
+        ctx.drawImage(bitmap, 0, 0);
+        const result = cleanupLogoPixels(pixels(ctx, canvas.width, canvas.height), request.tolerance, request.padding);
+        const output = canvasFor(result.width, result.height);
+        context(output).putImageData(new ImageData(result.data, result.width, result.height), 0, 0);
+        return { bitmap: output.transferToImageBitmap() };
+      });
+    case "cropPad":
+      return withBitmap(request.bitmap, (bitmap) => {
+        validateBitmap(bitmap);
+        const canvas = canvasFor(bitmap.width, bitmap.height);
+        const ctx = context(canvas);
+        ctx.drawImage(bitmap, 0, 0);
+        const result = cropWithPaddingPixels(pixels(ctx, canvas.width, canvas.height), request.rect, request.padding);
+        const output = canvasFor(result.width, result.height);
+        context(output).putImageData(new ImageData(result.data, result.width, result.height), 0, 0);
+        return { bitmap: output.transferToImageBitmap() };
+      });
+    case "photoCleanup":
+      return withBitmap(request.bitmap, (bitmap) => {
+        validateBitmap(bitmap);
+        const canvas = canvasFor(bitmap.width, bitmap.height);
+        const ctx = context(canvas);
+        ctx.drawImage(bitmap, 0, 0);
+        const result = photoCleanupPixels(pixels(ctx, canvas.width, canvas.height), request.denoise, request.sharpen);
+        ctx.putImageData(new ImageData(result.data, result.width, result.height), 0, 0);
+        return { bitmap: canvas.transferToImageBitmap() };
+      });
+    case "upscale":
+      return withBitmap(request.bitmap, (bitmap) => {
+        validateBitmap(bitmap);
+        const canvas = canvasFor(bitmap.width, bitmap.height);
+        const ctx = context(canvas);
+        ctx.drawImage(bitmap, 0, 0);
+        const result = upscalePixels(
+          pixels(ctx, canvas.width, canvas.height), request.width, request.height, request.denoise, request.sharpen,
+        );
+        const output = canvasFor(result.width, result.height);
+        context(output).putImageData(new ImageData(result.data, result.width, result.height), 0, 0);
+        return { bitmap: output.transferToImageBitmap() };
       });
     case "encode":
       throw new Error("Encode requests are handled asynchronously.");

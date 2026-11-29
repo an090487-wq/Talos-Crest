@@ -20,6 +20,11 @@ export type ImageRequest =
   | { type: "flip"; bitmap: ImageBitmap; axis: Axis }
   | { type: "adjust"; bitmap: ImageBitmap; grading: Grading }
   | { type: "filter"; bitmap: ImageBitmap; filter: FilterName }
+  | { type: "trim"; bitmap: ImageBitmap; threshold: number }
+  | { type: "cleanupLogo"; bitmap: ImageBitmap; tolerance: number; padding: number }
+  | { type: "cropPad"; bitmap: ImageBitmap; rect: Rect; padding: number }
+  | { type: "photoCleanup"; bitmap: ImageBitmap; denoise: number; sharpen: number }
+  | { type: "upscale"; bitmap: ImageBitmap; width: number; height: number; denoise: number; sharpen: number }
   | { type: "encode"; bitmap: ImageBitmap; mime: string; quality: number; background: string | null }
   | { type: "flatten"; layers: LayerPayload[]; width: number; height: number }
   | { type: "palette"; bitmap: ImageBitmap; count: number };

@@ -9,14 +9,17 @@ import { askText } from "../ui/dialogs";
 import {
   ASSET_PRESETS, BoundedHistory, DEFAULT_MAX_PIXELS, DEFAULT_PREVIEW_PIXELS, EXPORT_PRESETS,
   MAX_DOCUMENT_PIXELS, adjustCropRect, arrowHeadPoints, brushBounds, clampRect,
-  constrainSquare, estimateRgbaBytes, exportExtensionForMime, fitWithin, hexToRgb, historyOptionsForBytes, isImagePath,
+  constrainSquare, estimateRgbaBytes, exportExtensionForMime, exportPathWithScale, fitWithin, hexToRgb,
+  historyOptionsForBytes, isImagePath,
   isValidDocumentSize, lineEndpoints, measureBetween, nextLayerName, normalizeColor, normalizeExportPath,
   normalizeOpacity, regularPolygonPoints, reorderLayers, resizeDimensions, rgbToHex, rgbToHsl,
   snapPoint, starPoints, unionRect, type CropHandle, type Point, type Rect, type Size,
 } from "./image-core";
 import {
-  applyFilter, applyGrading, BLUR_CSS, boxBlurPixels, extractPalette as extractPalettePixels,
-  isNeutralGrading, NEUTRAL_GRADING, normalizeGrading, type FilterName, type Grading,
+  applyFilter, applyGrading, BLUR_CSS, boxBlurPixels, cleanupLogoPixels, cropWithPaddingPixels,
+  extractPalette as extractPalettePixels, isNeutralGrading, NEUTRAL_GRADING, normalizeGrading,
+  photoCleanupPixels, removeBackgroundPixels, trimBounds, trimPixels, upscalePixels,
+  type FilterName, type Grading, type PixelImage,
 } from "./image-pixels";
 import type { ImageRequest, WorkerResponse } from "./image-requests";
 
@@ -60,6 +63,22 @@ type WorkerResult = ImageBitmap | Uint8Array | DecodedImage | string[];
 const $ = (id: string) => document.getElementById(id)!;
 const input = (id: string) => $(id) as HTMLInputElement;
 const select = (id: string) => $(id) as HTMLSelectElement;
+const boundedNumber = (id: string, fallback: number, min: number, max: number): number => {
+  const value = Number(input(id).value);
+  return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
+};
+const persistBoundedNumber = (key: string, id: string, fallback: number, min: number, max: number): number => {
+  const value = boundedNumber(id, fallback, min, max);
+  input(id).value = String(value);
+  setWindowValue(key, String(value));
+  return value;
+};
+const storedNumber = (key: string, fallback: number, min: number, max: number): number => {
+  const raw = getWindowValue(key);
+  if (raw === null || raw === "") return fallback;
+  const value = Number(raw);
+  return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
+};
 
 let width = 0;
 let height = 0;
@@ -119,6 +138,12 @@ let exportBusy = false;
 let transformBusy = false;
 let exportBasePath = "";
 let exportPathEdited = false;
+let trimThreshold = 4;
+let logoTolerance = 18;
+let logoPadding = 12;
+let denoiseStrength = 20;
+let sharpenStrength = 30;
+let upscaleTargetEdited = false;
 let requestId = 1;
 
 const previewCache = new Map<string, ImageBitmap>();
@@ -453,6 +478,10 @@ function updateChrome(): void {
   if (svgSource && input("canvas-svg-source").value !== svgSource) input("canvas-svg-source").value = svgSource;
   input("canvas-svg-raster-width").value = String(width);
   input("canvas-svg-raster-height").value = String(height);
+  if (!upscaleTargetEdited) {
+    input("canvas-upscale-width").value = String(width * 2);
+    input("canvas-upscale-height").value = String(height * 2);
+  }
 }
 
 function ensureWorker(): Worker | null {
@@ -537,6 +566,28 @@ function fallbackBitmap(request: ImageRequest): Promise<ImageBitmap> {
   }
   if (!("bitmap" in request)) return Promise.reject(new Error(`Unsupported image operation: ${request.type}`));
   const bitmap = request.bitmap;
+  if (
+    request.type === "trim" || request.type === "cleanupLogo" || request.type === "cropPad"
+    || request.type === "photoCleanup" || request.type === "upscale"
+  ) {
+    const source = createLayerCanvas(bitmap.width, bitmap.height);
+    const sourceCtx = context2d(source);
+    sourceCtx.drawImage(bitmap, 0, 0);
+    const pixels = sourceCtx.getImageData(0, 0, source.width, source.height);
+    const result = request.type === "trim"
+      ? trimPixels(pixels, request.threshold)
+      : request.type === "cleanupLogo"
+        ? cleanupLogoPixels(pixels, request.tolerance, request.padding)
+        : request.type === "cropPad"
+          ? cropWithPaddingPixels(pixels, request.rect, request.padding)
+          : request.type === "photoCleanup"
+          ? photoCleanupPixels(pixels, request.denoise, request.sharpen)
+          : upscalePixels(pixels, request.width, request.height, request.denoise, request.sharpen);
+    if (!isValidDocumentSize(result)) throw new Error("Invalid image dimensions.");
+    const output = createLayerCanvas(result.width, result.height);
+    context2d(output).putImageData(new ImageData(result.data, result.width, result.height), 0, 0);
+    return createImageBitmap(output);
+  }
   const size: Size = request.type === "resize"
     ? { width: request.width, height: request.height }
     : request.type === "crop"
@@ -730,7 +781,10 @@ async function requestEncode(bitmap: ImageBitmap, mime: string, quality: number,
   }
 }
 
-async function transformDocument(build: (bitmap: ImageBitmap) => ImageRequest): Promise<boolean> {
+async function transformDocument(
+  build: (bitmap: ImageBitmap) => ImageRequest,
+  prepare?: (flat: ImageBitmap) => Promise<(bitmap: ImageBitmap) => ImageRequest>,
+): Promise<boolean> {
   if (!layers.length || exportBusy || transformBusy) return false;
   // renderAll() deliberately invalidates transformToken, so busy ownership needs
   // its own counter. Otherwise the first successful Apply sticks "busy" forever.
@@ -739,11 +793,20 @@ async function transformDocument(build: (bitmap: ImageBitmap) => ImageRequest): 
   transformBusy = true;
   clearAdjustmentPreview();
   status("Processing…");
+  let flat: ImageBitmap | null = null;
   try {
+    let plan = build;
+    if (prepare) {
+      flat = await flatten();
+      if (!flat) throw new Error("Open an image before optimizing it.");
+      plan = await prepare(flat);
+      try { flat.close(); } catch { /* already closed */ }
+      flat = null;
+    }
     const jobs = layers.map(async (layer) => {
       const bitmap = await createImageBitmap(layer.canvas);
       try {
-        const result = await requestBitmap(build(bitmap));
+        const result = await requestBitmap(plan(bitmap));
         if (token !== transformToken) {
           result.close();
           throw new Error("Canvas changed during processing.");
@@ -773,14 +836,54 @@ async function transformDocument(build: (bitmap: ImageBitmap) => ImageRequest): 
     if (token === transformToken) status(error instanceof Error ? error.message : String(error));
     return false;
   } finally {
+    if (flat) {
+      try { flat.close(); } catch { /* already closed */ }
+    }
     if (run === transformRun) transformBusy = false;
   }
 }
 
-async function transformWithHistory(label: string, build: (bitmap: ImageBitmap) => ImageRequest): Promise<boolean> {
-  if (!(await transformDocument(build))) return false;
+async function transformWithHistory(
+  label: string,
+  build: (bitmap: ImageBitmap) => ImageRequest,
+  prepare?: (flat: ImageBitmap) => Promise<(bitmap: ImageBitmap) => ImageRequest>,
+): Promise<boolean> {
+  if (!(await transformDocument(build, prepare))) return false;
   pushHistory(label);
   return true;
+}
+
+function runOptimization(
+  label: string,
+  build: (bitmap: ImageBitmap) => ImageRequest,
+  prepare?: (flat: ImageBitmap) => Promise<(bitmap: ImageBitmap) => ImageRequest>,
+): void {
+  void transformWithHistory(label, build, prepare).catch((error: unknown) => status(String(error)));
+}
+
+async function sharedCropPlan(
+  flat: ImageBitmap,
+  removeLogoBackground: boolean,
+): Promise<(bitmap: ImageBitmap) => ImageRequest> {
+  const canvas = createLayerCanvas(flat.width, flat.height);
+  const ctx = context2d(canvas);
+  ctx.drawImage(flat, 0, 0);
+  let image: PixelImage = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  if (removeLogoBackground) image = removeBackgroundPixels(image, logoTolerance);
+  const rect = trimBounds(image, removeLogoBackground ? 4 : trimThreshold);
+  if (!rect) throw new Error("No visible pixels were found to trim.");
+  const padding = removeLogoBackground ? logoPadding : 0;
+  return (bitmap) => ({ type: "cropPad", bitmap, rect, padding });
+}
+
+function upscaleTarget(): Size {
+  const widthInput = Number(input("canvas-upscale-width").value);
+  const heightInput = Number(input("canvas-upscale-height").value);
+  if (Number.isFinite(widthInput) && Number.isFinite(heightInput) && widthInput > 0 && heightInput > 0) {
+    return { width: Math.floor(widthInput), height: Math.floor(heightInput) };
+  }
+  const factor = boundedNumber("canvas-upscale-factor", 2, 2, 4);
+  return { width: width * factor, height: height * factor };
 }
 
 async function flatten(): Promise<ImageBitmap | null> {
@@ -1766,6 +1869,7 @@ function openExportDialog(): void {
   input("canvas-export-quality").value = String(EXPORT_PRESETS[0].quality);
   input("canvas-export-background").value = "#ffffff";
   input("canvas-export-aspect").checked = true;
+  input("canvas-export-multiscale").checked = false;
   input("canvas-export-overwrite").checked = false;
   select("canvas-export-format").value = mime;
   select("canvas-export-presets").value = "source";
@@ -1804,6 +1908,26 @@ function updateExportExtension(): void {
   if (path.value) path.value = normalizeExportPath(path.value, select("canvas-export-format").value);
 }
 
+async function encodeExportBitmap(
+  base: ImageBitmap,
+  size: Size,
+  mime: string,
+  quality: number,
+  background: string,
+): Promise<Uint8Array> {
+  const source = await createImageBitmap(base);
+  let output = source;
+  try {
+    if (size.width !== base.width || size.height !== base.height) {
+      output = await requestBitmap({ type: "resize", bitmap: source, width: size.width, height: size.height });
+    }
+    return await requestEncode(output, mime, quality, background);
+  } catch (error) {
+    try { output.close(); } catch { /* already transferred or closed */ }
+    throw error;
+  }
+}
+
 async function exportImage(): Promise<void> {
   if (exportBusy) return;
   if (transformBusy) {
@@ -1829,7 +1953,13 @@ async function exportImage(): Promise<void> {
     width: Math.floor(Number(input("canvas-export-width").value)),
     height: Math.floor(Number(input("canvas-export-height").value)),
   };
-  if (!isValidDocumentSize(size)) {
+  const multiDensity = input("canvas-export-multiscale").checked;
+  const scales = multiDensity ? [1, 2, 3] : [1];
+  const targets = scales.map((scale) => ({
+    path: exportPathWithScale(normalized, scale),
+    size: { width: size.width * scale, height: size.height * scale },
+  }));
+  if (targets.some((item) => !isValidDocumentSize(item.size))) {
     $("canvas-export-status").textContent = "Invalid export dimensions.";
     return;
   }
@@ -1840,26 +1970,27 @@ async function exportImage(): Promise<void> {
     $("canvas-export-status").textContent = "Flattening image…";
     bitmap = await flatten();
     if (!bitmap) throw new Error("Open an image before exporting.");
-    if (size.width !== width || size.height !== height) {
-      $("canvas-export-status").textContent = "Resizing image…";
-      const resized = await requestBitmap({ type: "resize", bitmap, width: size.width, height: size.height });
-      try { bitmap.close(); } catch { /* already transferred */ }
-      bitmap = resized;
-    }
-    $("canvas-export-status").textContent = "Encoding image…";
     const background = normalizeColor(input("canvas-export-background").value, "#ffffff");
-    const bytes = await requestEncode(bitmap, mime, quality, background);
-    bitmap = null;
-    $("canvas-export-status").textContent = "Writing file…";
-    await writeBytes(normalized, bytes, overwrite);
-    sourcePath = normalized;
+    for (let index = 0; index < targets.length; index++) {
+      const item = targets[index];
+      $("canvas-export-status").textContent = multiDensity
+        ? `Encoding ${index + 1}/${targets.length}: ${fileNameFromPath(item.path)}…`
+        : "Encoding image…";
+      const bytes = await encodeExportBitmap(bitmap, item.size, mime, quality, background);
+      $("canvas-export-status").textContent = `Writing ${fileNameFromPath(item.path)}…`;
+      await writeBytes(item.path, bytes, overwrite);
+    }
+    const primary = targets[0].path;
+    sourcePath = primary;
     // Exports are raster files; keep SVG text only while an SVG is open.
     svgSource = null;
     $("canvas-full-res").classList.add("hidden");
-    setWindowValue("talos.canvas.path", normalized);
+    setWindowValue("talos.canvas.path", primary);
     updateChrome();
     ($("canvas-export-dialog") as HTMLDialogElement).close();
-    status(`Exported ${fileNameFromPath(normalized)}.`);
+    status(multiDensity
+      ? `Exported ${targets.length} densities from ${fileNameFromPath(primary)}.`
+      : `Exported ${fileNameFromPath(primary)}.`);
   } catch (error) {
     $("canvas-export-status").textContent = error instanceof Error ? error.message : String(error);
   } finally {
@@ -1904,6 +2035,11 @@ function restoreSettings(): void {
   if (storedTool && CANVAS_TOOLS.includes(storedTool as Tool)) tool = storedTool as Tool;
   const storedSpacing = Number(getWindowValue("talos.canvas.grid-spacing"));
   if (Number.isFinite(storedSpacing) && storedSpacing >= 2) gridSpacing = Math.min(500, storedSpacing);
+  trimThreshold = storedNumber("talos.canvas.trim-threshold", 4, 0, 255);
+  logoTolerance = storedNumber("talos.canvas.logo-tolerance", 18, 0, 80);
+  logoPadding = storedNumber("talos.canvas.logo-padding", 12, 0, 128);
+  denoiseStrength = storedNumber("talos.canvas.denoise", 20, 0, 100);
+  sharpenStrength = storedNumber("talos.canvas.sharpen", 30, 0, 100);
   // Older sessions persisted grid, snapping, and center guides as enabled, so
   // every opened image inherited blue overlay lines. Clear those once, then
   // respect any explicit choice made after this migration.
@@ -1929,6 +2065,13 @@ function restoreSettings(): void {
   input("canvas-font-size").value = String(fontSize);
   input("canvas-show-grid").checked = gridVisible;
   input("canvas-grid-spacing").value = String(gridSpacing);
+  input("canvas-trim-threshold").value = String(trimThreshold);
+  input("canvas-logo-tolerance").value = String(logoTolerance);
+  input("canvas-logo-padding").value = String(logoPadding);
+  input("canvas-denoise").value = String(denoiseStrength);
+  input("canvas-sharpen").value = String(sharpenStrength);
+  input("canvas-upscale-width").value = String(width);
+  input("canvas-upscale-height").value = String(height);
   input("canvas-snap-grid").checked = snapEnabled;
   input("canvas-show-guides").checked = guidesVisible;
   select("canvas-transparency").value = transparencyMode;
@@ -2131,6 +2274,55 @@ function initialize(): void {
     const preset = ASSET_PRESETS.find((item) => item.id === select("canvas-asset-preset").value);
     if (!preset) return;
     void resizeTo({ width: preset.width, height: preset.height }, `Asset preset: ${preset.label}`);
+  });
+
+  $("canvas-trim").addEventListener("click", () => runOptimization(
+    "Trim transparent edges",
+    (bitmap) => ({ type: "cropPad", bitmap, rect: { x: 0, y: 0, width: 1, height: 1 }, padding: 0 }),
+    (flat) => sharedCropPlan(flat, false),
+  ));
+  $("canvas-cleanup-logo").addEventListener("click", () => runOptimization(
+    "Logo cleanup",
+    (bitmap) => ({ type: "cropPad", bitmap, rect: { x: 0, y: 0, width: 1, height: 1 }, padding: logoPadding }),
+    (flat) => sharedCropPlan(flat, true),
+  ));
+  $("canvas-cleanup-photo").addEventListener("click", () => runOptimization("Photo cleanup", (bitmap) => ({
+    type: "photoCleanup", bitmap, denoise: denoiseStrength, sharpen: sharpenStrength,
+  })));
+  $("canvas-apply-upscale").addEventListener("click", () => {
+    const target = upscaleTarget();
+    if (!isValidDocumentSize(target)) {
+      status("Invalid upscale dimensions.");
+      return;
+    }
+    runOptimization(`Upscale ${target.width}×${target.height}`, (bitmap) => ({
+      type: "upscale", bitmap, width: target.width, height: target.height,
+      denoise: denoiseStrength, sharpen: sharpenStrength,
+    }));
+  });
+  input("canvas-trim-threshold").addEventListener("change", () => {
+    trimThreshold = persistBoundedNumber("talos.canvas.trim-threshold", "canvas-trim-threshold", 4, 0, 255);
+  });
+  input("canvas-logo-tolerance").addEventListener("change", () => {
+    logoTolerance = persistBoundedNumber("talos.canvas.logo-tolerance", "canvas-logo-tolerance", 18, 0, 80);
+  });
+  input("canvas-logo-padding").addEventListener("change", () => {
+    logoPadding = persistBoundedNumber("talos.canvas.logo-padding", "canvas-logo-padding", 12, 0, 128);
+  });
+  input("canvas-denoise").addEventListener("change", () => {
+    denoiseStrength = persistBoundedNumber("talos.canvas.denoise", "canvas-denoise", 20, 0, 100);
+  });
+  input("canvas-sharpen").addEventListener("change", () => {
+    sharpenStrength = persistBoundedNumber("talos.canvas.sharpen", "canvas-sharpen", 30, 0, 100);
+  });
+  for (const id of ["canvas-upscale-width", "canvas-upscale-height"]) {
+    input(id).addEventListener("input", () => { upscaleTargetEdited = true; });
+  }
+  select("canvas-upscale-factor").addEventListener("change", () => {
+    const factor = boundedNumber("canvas-upscale-factor", 2, 2, 4);
+    upscaleTargetEdited = false;
+    input("canvas-upscale-width").value = String(width * factor);
+    input("canvas-upscale-height").value = String(height * factor);
   });
 
   input("canvas-show-grid").addEventListener("change", () => {

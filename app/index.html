@@ -30,6 +30,7 @@
         --ui-font: Inter, "Segoe UI", system-ui, sans-serif;
         --mono-font: "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
         --editor-font: var(--mono-font);
+        --editor-line-height: 1.7;
         --ui-scale: 1;
         --font-size: calc(13px * var(--ui-scale));
         --font-xs: calc(10px * var(--ui-scale)); --font-sm: calc(11px * var(--ui-scale)); --font-md: calc(13px * var(--ui-scale)); --font-lg: calc(16px * var(--ui-scale));
@@ -154,9 +155,9 @@
       .document-tab-context button { display: block; width: 100%; border: 0; background: transparent; text-align: left; }
       .cm-editor { height: 100%; font-size: var(--editor-font-size, 13px); }
       .cm-scroller { overflow: auto; }
-      .cm-content, .cm-gutters { font-family: var(--editor-font); }
-      .cm-content { line-height: 1.7; padding-top: 10px; }
-      .cm-gutters { border-right: 1px solid var(--line) !important; padding-top: 10px; }
+      .cm-content, .cm-gutters { font-family: var(--editor-font); line-height: var(--editor-line-height); }
+      .cm-content { padding-top: 10px; }
+      .cm-gutters { border-right: 1px solid var(--line) !important; }
       .cm-focused { outline: none; }
       .cm-focused .cm-cursor { border-left-width: 2px; }
       #main.side-pane-open > .side-pane { flex: 0 0 var(--side-pane-size); min-width: 240px; }
@@ -1605,6 +1606,28 @@
             <button id="canvas-apply-asset-preset" type="button" class="mini">Apply asset size</button>
           </section>
           <section class="canvas-section">
+            <header><h3>Optimize &amp; upscale</h3></header>
+            <label>Trim alpha threshold <input id="canvas-trim-threshold" type="number" min="0" max="255" value="4" aria-label="Trim alpha threshold" /></label>
+            <button id="canvas-trim" type="button" class="mini" title="Remove fully transparent edges from all layers">Trim edges</button>
+            <label>Logo cleanup tolerance <input id="canvas-logo-tolerance" type="range" min="0" max="80" value="18" /></label>
+            <label>Safe padding <input id="canvas-logo-padding" type="number" min="0" max="128" value="12" aria-label="Logo safe padding" /></label>
+            <button id="canvas-cleanup-logo" type="button" class="mini" title="Remove border background, trim, and pad for logos and CSS assets">Clean up logo</button>
+            <label>Photo denoise <input id="canvas-denoise" type="range" min="0" max="100" value="20" /></label>
+            <label>Photo sharpen <input id="canvas-sharpen" type="range" min="0" max="100" value="30" /></label>
+            <button id="canvas-cleanup-photo" type="button" class="mini" title="Edge-aware denoise plus unsharp mask">Clean up photo</button>
+            <label class="canvas-two-col">Upscale width <input id="canvas-upscale-width" type="number" min="1" max="20000" aria-label="Upscale width" /></label>
+            <label class="canvas-two-col">Height <input id="canvas-upscale-height" type="number" min="1" max="20000" aria-label="Upscale height" /></label>
+            <label>Scale factor
+              <select id="canvas-upscale-factor" aria-label="Upscale factor">
+                <option value="2" selected>2×</option>
+                <option value="3">3×</option>
+                <option value="4">4×</option>
+              </select>
+            </label>
+            <button id="canvas-apply-upscale" type="button" class="mini accent" title="Lanczos upscale with optional cleanup">Upscale image</button>
+            <div class="muted">All processing is local. Cleanup runs on every layer and is undoable.</div>
+          </section>
+          <section class="canvas-section">
             <header><h3>Color grading</h3></header>
             <label>Brightness <input id="canvas-brightness" type="range" min="-100" max="100" value="0" /></label>
             <label>Contrast <input id="canvas-contrast" type="range" min="-100" max="100" value="0" /></label>
@@ -1741,6 +1764,7 @@
         <label>Width <input id="canvas-export-width" type="number" min="1" max="20000" /></label>
         <label>Height <input id="canvas-export-height" type="number" min="1" max="20000" /></label>
         <label class="canvas-two-col" style="grid-column: 1 / -1;">Lock aspect <input id="canvas-export-aspect" type="checkbox" checked /></label>
+        <label class="canvas-two-col" style="grid-column: 1 / -1;">Multi-density set (1×/2×/3×) <input id="canvas-export-multiscale" type="checkbox" /></label>
         <label>Matte color <input id="canvas-export-background" type="color" value="#ffffff" /></label>
         <label style="grid-column: 1 / -1;"><span id="canvas-export-extension">PNG</span> · quality is ignored by PNG</label>
       </div>

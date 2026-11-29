@@ -39,6 +39,14 @@ test("canvas section headers do not paint titlebar accents over the status bar",
   assert.match(html, /\.canvas-section > header::after \{ display: none; \}/);
 });
 
+test("editor gutter shares code line metrics without a second top offset", () => {
+  assert.match(html, /--editor-line-height: 1\.7;/);
+  assert.match(html, /\.cm-content, \.cm-gutters \{ font-family: var\(--editor-font\); line-height: var\(--editor-line-height\); \}/);
+  assert.match(html, /\.cm-content \{ padding-top: 10px; \}/);
+  assert.match(html, /\.cm-gutters \{ border-right: 1px solid var\(--line\) !important; \}/);
+  assert.doesNotMatch(html, /\.cm-gutters \{[^}]*padding-top:/);
+});
+
 test("narrow layouts keep the editor usable", () => {
   assert.match(html, /#panel \{ height: min\(var\(--panel-size\), 32vh\); flex: 0 0 min\(var\(--panel-size\), 32vh\); \}/);
   assert.match(html, /#outline-pane \{ width: 100%; min-width: 0; border-left: 0; border-top: 1px solid var\(--line\); \}/);

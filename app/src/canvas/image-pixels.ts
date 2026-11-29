@@ -2,6 +2,8 @@
 // main-thread fallback. Keeping one implementation guarantees that grading and
 // filters look identical on both paths, and lets the rules be unit-tested.
 
+import type { Rect } from "./image-core";
+
 export interface PixelImage {
   width: number;
   height: number;
@@ -285,4 +287,339 @@ export function extractPalette(image: PixelImage, count = 6): string[] {
     if (colors.length >= wanted) break;
   }
   return colors.map(([r, g, b]) => pixelHex(r, g, b));
+}
+
+function copyPixels(image: PixelImage): PixelImage {
+  return { width: image.width, height: image.height, data: new Uint8ClampedArray(image.data) };
+}
+
+function cropPixels(image: PixelImage, rect: Rect): PixelImage {
+  const data = new Uint8ClampedArray(rect.width * rect.height * 4);
+  for (let y = 0; y < rect.height; y++) {
+    const from = ((rect.y + y) * image.width + rect.x) * 4;
+    data.set(image.data.subarray(from, from + rect.width * 4), y * rect.width * 4);
+  }
+  return { width: rect.width, height: rect.height, data };
+}
+
+function padPixels(image: PixelImage, padding: number): PixelImage {
+  const pad = Math.max(0, Math.floor(finite(padding, 0)));
+  if (!pad) return copyPixels(image);
+  const width = image.width + pad * 2;
+  const height = image.height + pad * 2;
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < image.height; y++) {
+    const from = y * image.width * 4;
+    const to = ((y + pad) * width + pad) * 4;
+    data.set(image.data.subarray(from, from + image.width * 4), to);
+  }
+  return { width, height, data };
+}
+
+/** Smallest rectangle containing pixels above the alpha threshold. */
+export function trimBounds(image: PixelImage, threshold = 4): Rect | null {
+  const width = Math.max(0, Math.floor(image.width));
+  const height = Math.max(0, Math.floor(image.height));
+  const limit = clamp(Math.floor(finite(threshold, 4)), 0, 255);
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (image.data[(y * width + x) * 4 + 3] <= limit) continue;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (maxX < 0) return null;
+  return { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 };
+}
+
+export function trimPixels(image: PixelImage, threshold = 4): PixelImage {
+  const bounds = trimBounds(image, threshold);
+  return bounds ? cropPixels(image, bounds) : copyPixels(image);
+}
+
+/** Applies one shared crop rectangle and optional transparent padding. */
+export function cropWithPaddingPixels(image: PixelImage, rect: Rect, padding = 0): PixelImage {
+  const width = Math.max(0, Math.floor(finite(rect.width, 0)));
+  const height = Math.max(0, Math.floor(finite(rect.height, 0)));
+  if (!width || !height) return copyPixels(image);
+  const x = clamp(Math.floor(finite(rect.x, 0)), 0, Math.max(0, image.width - width));
+  const y = clamp(Math.floor(finite(rect.y, 0)), 0, Math.max(0, image.height - height));
+  const bounds: Rect = { x, y, width: Math.min(width, image.width), height: Math.min(height, image.height) };
+  if (!bounds.width || !bounds.height) return copyPixels(image);
+  return padPixels(cropPixels(image, bounds), padding);
+}
+
+function colorDistance(data: Uint8ClampedArray, offset: number, r: number, g: number, b: number): number {
+  return Math.abs(data[offset] - r) + Math.abs(data[offset + 1] - g) + Math.abs(data[offset + 2] - b);
+}
+
+/** Removes only background that touches the image border, preserving interior holes. */
+export function removeBackgroundPixels(image: PixelImage, tolerance = 18): PixelImage {
+  const width = Math.max(0, Math.floor(image.width));
+  const height = Math.max(0, Math.floor(image.height));
+  const output = copyPixels(image);
+  const total = width * height;
+  if (!total) return output;
+  const limit = clamp(finite(tolerance, 18), 0, 80) * 6;
+  const softLimit = limit * 1.5;
+  const patch = (cx: number, cy: number): [number, number, number] | null => {
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    let count = 0;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const x = cx + dx;
+        const y = cy + dy;
+        if (x < 0 || x >= width || y < 0 || y >= height) continue;
+        const offset = (y * width + x) * 4;
+        if (image.data[offset + 3] < 128) continue;
+        r += image.data[offset];
+        g += image.data[offset + 1];
+        b += image.data[offset + 2];
+        count += 1;
+      }
+    }
+    return count ? [r / count, g / count, b / count] : null;
+  };
+  const corners = [patch(1, 1), patch(width - 2, 1), patch(1, height - 2), patch(width - 2, height - 2)]
+    .filter((value): value is [number, number, number] => value !== null);
+  if (!corners.length) return output;
+  const background: [number, number, number] = [
+    corners.reduce((sum, value) => sum + value[0], 0) / corners.length,
+    corners.reduce((sum, value) => sum + value[1], 0) / corners.length,
+    corners.reduce((sum, value) => sum + value[2], 0) / corners.length,
+  ];
+  const visited = new Uint8Array(total);
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+  const enqueue = (index: number) => {
+    if (visited[index]) return;
+    const distance = colorDistance(image.data, index * 4, background[0], background[1], background[2]);
+    if (distance > softLimit || image.data[index * 4 + 3] < 8) return;
+    visited[index] = 1;
+    queue[tail++] = index;
+  };
+  for (let x = 0; x < width; x++) {
+    enqueue(x);
+    enqueue((height - 1) * width + x);
+  }
+  for (let y = 0; y < height; y++) {
+    enqueue(y * width);
+    enqueue(y * width + width - 1);
+  }
+  while (head < tail) {
+    const index = queue[head++];
+    const offset = index * 4;
+    const distance = colorDistance(image.data, offset, ...background);
+    if (distance <= limit) output.data[offset + 3] = 0;
+    else if (distance < softLimit) {
+      output.data[offset + 3] = clamp(255 * ((softLimit - distance) / (softLimit - limit)), 0, 255);
+    }
+    const x = index % width;
+    const y = Math.floor(index / width);
+    if (x > 0) enqueue(index - 1);
+    if (x < width - 1) enqueue(index + 1);
+    if (y > 0) enqueue(index - width);
+    if (y < height - 1) enqueue(index + width);
+  }
+  return output;
+}
+
+/** Border cleanup plus transparent-edge trim and safe padding for logos/CSS assets. */
+export function cleanupLogoPixels(image: PixelImage, tolerance = 18, padding = 12): PixelImage {
+  const cleaned = removeBackgroundPixels(image, tolerance);
+  const bounds = trimBounds(cleaned, 4);
+  if (!bounds) return cleaned;
+  return padPixels(cropPixels(cleaned, bounds), padding);
+}
+
+/** Edge-aware 3×3 smoothing; strong edges survive while flat noise is reduced. */
+export function denoisePixels(image: PixelImage, strength = 20): PixelImage {
+  const amount = clamp(finite(strength, 20), 0, 100) / 100;
+  const width = Math.max(0, Math.floor(image.width));
+  const height = Math.max(0, Math.floor(image.height));
+  const source = image.data;
+  const output = copyPixels(image);
+  if (!amount || width < 3 || height < 3) return output;
+  const tolerance = 8 + amount * 80;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const offset = (y * width + x) * 4;
+      if (source[offset + 3] < 8) continue;
+      let r = source[offset] * 2;
+      let g = source[offset + 1] * 2;
+      let b = source[offset + 2] * 2;
+      let weight = 2;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue;
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+          const neighbor = (ny * width + nx) * 4;
+          if (source[neighbor + 3] < 8) continue;
+          const distance = colorDistance(source, offset, source[neighbor], source[neighbor + 1], source[neighbor + 2]);
+          if (distance > tolerance) continue;
+          const factor = 1 - distance / (tolerance + 1);
+          r += source[neighbor] * factor;
+          g += source[neighbor + 1] * factor;
+          b += source[neighbor + 2] * factor;
+          weight += factor;
+        }
+      }
+      output.data[offset] = source[offset] * (1 - amount) + (r / weight) * amount;
+      output.data[offset + 1] = source[offset + 1] * (1 - amount) + (g / weight) * amount;
+      output.data[offset + 2] = source[offset + 2] * (1 - amount) + (b / weight) * amount;
+    }
+  }
+  return output;
+}
+
+/** Unsharp mask driven by the same bounded blur used by the filter fallback. */
+export function unsharpPixels(image: PixelImage, amount = 30): PixelImage {
+  const strength = clamp(finite(amount, 30), 0, 100) / 100;
+  const output = copyPixels(image);
+  if (!strength) return output;
+  const blurred = boxBlurPixels(image);
+  for (let index = 0; index < output.width * output.height; index++) {
+    const offset = index * 4;
+    for (let channel = 0; channel < 3; channel++) {
+      output.data[offset + channel] = image.data[offset + channel]
+        + (image.data[offset + channel] - blurred.data[offset + channel]) * strength;
+    }
+  }
+  return output;
+}
+
+export function photoCleanupPixels(image: PixelImage, denoise = 20, sharpen = 30): PixelImage {
+  const smoothed = denoise > 0 ? denoisePixels(image, denoise) : copyPixels(image);
+  return sharpen > 0 ? unsharpPixels(smoothed, sharpen) : smoothed;
+}
+
+function lanczosWeight(distance: number): number {
+  const value = Math.abs(distance);
+  if (value < 1e-6) return 1;
+  if (value >= 3) return 0;
+  const pi = Math.PI * value;
+  return (Math.sin(pi) / pi) * (Math.sin(pi / 3) / (pi / 3));
+}
+
+/** Separate Lanczos3 passes with premultiplied alpha for clean logo/photo upscales. */
+export function lanczosResize(image: PixelImage, width: number, height: number): PixelImage {
+  const targetWidth = Math.max(1, Math.floor(finite(width, image.width)));
+  const targetHeight = Math.max(1, Math.floor(finite(height, image.height)));
+  const sourceWidth = image.width;
+  const sourceHeight = image.height;
+  if (targetWidth === sourceWidth && targetHeight === sourceHeight) return copyPixels(image);
+  const premultiplied = new Float32Array(sourceWidth * sourceHeight * 4);
+  for (let index = 0; index < sourceWidth * sourceHeight; index++) {
+    const offset = index * 4;
+    const alpha = image.data[offset + 3];
+    premultiplied[offset] = image.data[offset] * alpha / 255;
+    premultiplied[offset + 1] = image.data[offset + 1] * alpha / 255;
+    premultiplied[offset + 2] = image.data[offset + 2] * alpha / 255;
+    premultiplied[offset + 3] = alpha;
+  }
+  const horizontal = new Float32Array(targetWidth * sourceHeight * 4);
+  const scaleX = sourceWidth / targetWidth;
+  for (let y = 0; y < sourceHeight; y++) {
+    for (let x = 0; x < targetWidth; x++) {
+      const center = (x + 0.5) * scaleX - 0.5;
+      const start = Math.floor(center) - 2;
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let a = 0;
+      let total = 0;
+      for (let sx = Math.max(0, start); sx <= Math.min(sourceWidth - 1, start + 5); sx++) {
+        const weight = lanczosWeight(center - sx);
+        if (!weight) continue;
+        const offset = (y * sourceWidth + sx) * 4;
+        r += premultiplied[offset] * weight;
+        g += premultiplied[offset + 1] * weight;
+        b += premultiplied[offset + 2] * weight;
+        a += premultiplied[offset + 3] * weight;
+        total += weight;
+      }
+      if (!total) {
+        const nearest = clamp(Math.round(center), 0, sourceWidth - 1);
+        const offset = (y * sourceWidth + nearest) * 4;
+        horizontal[(y * targetWidth + x) * 4] = premultiplied[offset];
+        horizontal[(y * targetWidth + x) * 4 + 1] = premultiplied[offset + 1];
+        horizontal[(y * targetWidth + x) * 4 + 2] = premultiplied[offset + 2];
+        horizontal[(y * targetWidth + x) * 4 + 3] = premultiplied[offset + 3];
+      } else {
+        const offset = (y * targetWidth + x) * 4;
+        horizontal[offset] = r / total;
+        horizontal[offset + 1] = g / total;
+        horizontal[offset + 2] = b / total;
+        horizontal[offset + 3] = a / total;
+      }
+    }
+  }
+  const data = new Uint8ClampedArray(targetWidth * targetHeight * 4);
+  const scaleY = sourceHeight / targetHeight;
+  for (let y = 0; y < targetHeight; y++) {
+    const center = (y + 0.5) * scaleY - 0.5;
+    const start = Math.floor(center) - 2;
+    for (let x = 0; x < targetWidth; x++) {
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let a = 0;
+      let total = 0;
+      for (let sy = Math.max(0, start); sy <= Math.min(sourceHeight - 1, start + 5); sy++) {
+        const weight = lanczosWeight(center - sy);
+        if (!weight) continue;
+        const offset = (sy * targetWidth + x) * 4;
+        r += horizontal[offset] * weight;
+        g += horizontal[offset + 1] * weight;
+        b += horizontal[offset + 2] * weight;
+        a += horizontal[offset + 3] * weight;
+        total += weight;
+      }
+      if (!total) {
+        const nearest = clamp(Math.round(center), 0, sourceHeight - 1);
+        const offset = (nearest * targetWidth + x) * 4;
+        r = horizontal[offset];
+        g = horizontal[offset + 1];
+        b = horizontal[offset + 2];
+        a = horizontal[offset + 3];
+      } else {
+        r /= total;
+        g /= total;
+        b /= total;
+        a /= total;
+      }
+      const offset = (y * targetWidth + x) * 4;
+      const alpha = clamp(a, 0, 255);
+      data[offset] = alpha > 0 ? r * 255 / alpha : 0;
+      data[offset + 1] = alpha > 0 ? g * 255 / alpha : 0;
+      data[offset + 2] = alpha > 0 ? b * 255 / alpha : 0;
+      data[offset + 3] = alpha;
+    }
+  }
+  return { width: targetWidth, height: targetHeight, data };
+}
+
+export function upscalePixels(
+  image: PixelImage,
+  width: number,
+  height: number,
+  denoise = 20,
+  sharpen = 30,
+): PixelImage {
+  let result = denoise > 0 ? denoisePixels(image, denoise) : copyPixels(image);
+  if (result.width !== Math.floor(width) || result.height !== Math.floor(height)) {
+    result = lanczosResize(result, width, height);
+  }
+  return sharpen > 0 ? unsharpPixels(result, sharpen) : result;
 }
