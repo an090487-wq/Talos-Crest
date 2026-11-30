@@ -23,6 +23,14 @@ test("native controls keep their own chrome", () => {
   assert.match(html, /accent-color: var\(--accent\);/);
 });
 
+test("interface scale never drops below 100 percent", () => {
+  assert.doesNotMatch(html, /<option value="0\.9">/);
+  assert.match(html, /<option value="1">UI 100%<\/option>/);
+  assert.match(html, /<option value="1\.25">UI 125%<\/option>/);
+  assert.match(html, /<option value="1\.5">UI 150%<\/option>/);
+  assert.match(main, /const UI_SCALE_VALUES = \[1, 1\.1, 1\.25, 1\.5\];/);
+});
+
 test("tab strips use one consistent indicator and never wrap labels", () => {
   assert.match(html, /\.document-tab\.active \{ color: var\(--text\); background: var\(--bg\); box-shadow: none; \}/);
   assert.match(html, /#tabs \{[^}]*overflow-x: auto;[^}]*overflow-y: hidden;[^}]*flex-wrap: nowrap;/);
@@ -367,7 +375,7 @@ test("the design system scales controls through shared tokens", () => {
   assert.match(css, /--tc-activity-width: calc\(52px \* var\(--ui-scale, 1\)\)/);
   assert.match(css, /min-height: var\(--tc-control-height\);/);
   assert.match(html, /<option value="1\.5">UI 150%<\/option>/);
-  assert.match(main, /const UI_SCALE_VALUES = \[0\.9, 1, 1\.1, 1\.25, 1\.5\]/);
+  assert.match(main, /const UI_SCALE_VALUES = \[1, 1\.1, 1\.25, 1\.5\]/);
   assert.doesNotMatch(css, /var\(--sans-font/);
 });
 

@@ -73,9 +73,11 @@ File: `appimage/TalosCrest-Linux-x86_64.AppImage`
   library. The current build needs **glibc 2.38 or newer**.
 - Needs either FUSE or `--appimage-extract-and-run`.
 - Not an ARM/Raspberry Pi or Alpine/musl build.
+- Interface scaling starts at 100%; a saved 90% setting migrates to 100% so
+  small text is not rendered soft. The integrated terminal starts bash.
 
 SHA-256:
-`3f220e730c7978a20aea7d42160e95c238bde1856966c3de354795a6696097c1`
+`ce91174875964948d69f5b5952d935de2a76f831a62d43df9d118e6c6d44ecf2`
 
 Examples of Linux releases that meet the current glibc floor: Ubuntu 24.04+,
 Linux Mint 22+, Pop!_OS 24.04+, Debian 13+, Fedora 39+, Arch Linux, Manjaro,

@@ -1,7 +1,7 @@
 //! Interactive terminal backend for desktop builds.
 //!
 //! The terminal is a real pseudo-terminal: Talos owns the master side and
-//! spawns the user's default shell on the slave side. Output is streamed to the
+//! spawns bash (or the platform fallback) on the slave side. Output is streamed to the
 //! webview that opened the session, and input/resize/close are forwarded back
 //! to the PTY. Android builds get inert command stubs instead.
 
@@ -22,6 +22,27 @@ pub mod platform {
 
     const OUTPUT_EVENT: &str = "talos://terminal-output";
     const EXIT_EVENT: &str = "talos://terminal-exit";
+
+    /// Talos always starts bash on Unix. The user's $SHELL is deliberately
+    /// ignored so a zsh login never appears in the integrated terminal.
+    fn terminal_shell() -> String {
+        #[cfg(target_os = "windows")]
+        {
+            env::var("COMSPEC")
+                .ok()
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "cmd.exe".to_string())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            for candidate in ["/bin/bash", "/usr/bin/bash"] {
+                if PathBuf::from(candidate).is_file() {
+                    return candidate.to_string();
+                }
+            }
+            "/bin/sh".to_string()
+        }
+    }
 
     #[derive(Default)]
     struct Registry {
@@ -233,11 +254,8 @@ pub mod platform {
         let rows = rows.clamp(4, 200);
         let cwd = resolve_cwd(cwd)?;
 
-        let mut command = CommandBuilder::new_default_prog();
-        let shell = env::var("SHELL")
-            .ok()
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }.to_string());
+        let shell = terminal_shell();
+        let mut command = CommandBuilder::new(&shell);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         command.env("TALOS_TERMINAL", "1");
@@ -350,7 +368,15 @@ pub mod platform {
 
     #[cfg(test)]
     mod tests {
-        use super::Utf8Accumulator;
+        use super::{terminal_shell, Utf8Accumulator};
+
+        #[test]
+        fn integrated_terminal_never_starts_zsh() {
+            let shell = terminal_shell();
+            assert!(!shell.ends_with("zsh"));
+            #[cfg(not(target_os = "windows"))]
+            assert!(shell.contains("bash") || shell == "/bin/sh");
+        }
 
         #[test]
         fn keeps_split_utf8_together() {

@@ -331,7 +331,7 @@ function resetEditorFontSize() {
   applyEditorFontSize(0);
 }
 
-const UI_SCALE_VALUES = [0.9, 1, 1.1, 1.25, 1.5];
+const UI_SCALE_VALUES = [1, 1.1, 1.25, 1.5];
 
 function applyUiScale(scale: number) {
   const next = UI_SCALE_VALUES.find((value) => Math.abs(value - scale) < 0.001) ?? 1;
