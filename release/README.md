@@ -12,8 +12,11 @@ published hash below, including the newest timestamped copy of each artifact.
 Desktop runs also accept typed input in the Output panel, so programs that call
 `input()` or `scanf()` work instead of failing with EOF. Built-in run commands
 cover Python, JavaScript, C, C++, Rust, Go, Java, Bash, PHP, and Ruby; install
-the matching toolchain and keep it in `PATH`. An interface-size selector keeps
-shell text and controls readable without changing the editor's monospace font.
+the matching toolchain and keep it in `PATH`. Chronicle now remembers local
+diagnostics and failed runs with bounded, redacted evidence, and links them to
+later file changes as clearly labelled inferences, all offline. An
+interface-size selector keeps shell text and controls readable without changing
+the editor's monospace font.
 The Source Control button now opens an integrated Git pane with status, diffs,
 staging, commits, branches, history, and explicit remote sync. Ctrl+Enter in its
 message box commits without triggering the editor's Run command, a commit is
@@ -72,7 +75,7 @@ File: `appimage/TalosCrest-Linux-x86_64.AppImage`
 - Not an ARM/Raspberry Pi or Alpine/musl build.
 
 SHA-256:
-`619c3baa82a4c957971955714a390966b62448229bc1ed6bbdfa6846e99ef166`
+`3f220e730c7978a20aea7d42160e95c238bde1856966c3de354795a6696097c1`
 
 Examples of Linux releases that meet the current glibc floor: Ubuntu 24.04+,
 Linux Mint 22+, Pop!_OS 24.04+, Debian 13+, Fedora 39+, Arch Linux, Manjaro,
@@ -87,9 +90,13 @@ File: `windows/TalosCrest-Windows-x64-portable.zip`
 - Extract the whole ZIP, then run `TalosCrest.exe`.
 - Needs the Microsoft Edge WebView2 Runtime. Windows 11 usually has it.
 - Not an ARM Windows build.
+- This is a portable folder, not a single-file EXE. `WebView2Loader.dll` must
+  stay beside `TalosCrest.exe`. If Windows says that DLL was not found, extract
+  the whole ZIP again and launch from the extracted folder instead of copying
+  only the EXE.
 
 SHA-256:
-`c82cd12017121e801d796d894fa0b3d1eea5dfcc3a07a29a20be151ab4e8aa04`
+`fcf4f4dc0cd7a5a849d3424525c4e974589e1af1f49470294876c1f78be01de9`
 
 ## Android
 

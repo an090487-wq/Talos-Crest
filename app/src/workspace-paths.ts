@@ -57,3 +57,13 @@ export function resolveWorkspacePath(root: string, sourcePath: string | null | u
   const candidate = `${normalizedRoot}/${parts.join("/")}`;
   return isInsideWorkspace(candidate, normalizedRoot) ? candidate : null;
 }
+
+/** Convert an absolute workspace path into a root-relative evidence path. */
+export function toWorkspaceRelativePath(root: string, candidate: string | null | undefined): string | null {
+  if (!root || !candidate) return null;
+  const normalizedRoot = trimWorkspaceRoot(root);
+  const normalizedCandidate = trimWorkspaceRoot(candidate);
+  if (!isInsideWorkspace(normalizedCandidate, normalizedRoot)) return null;
+  if (normalizedCandidate === normalizedRoot) return null;
+  return normalizedCandidate.slice(normalizedRoot.length + 1);
+}

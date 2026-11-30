@@ -94,6 +94,7 @@ import {
 } from "./platform";
 import type { CheckedWriteResult } from "./platform";
 import { isReadOnlyAppImagePath } from "./workspace-paths";
+import { ErrorChronicleBridge } from "./error-chronicle";
 import { isImagePath } from "./canvas/image-core";
 import { getWindowValue, removeWindowValue, setWindowValue } from "./window-state";
 import {
@@ -166,6 +167,12 @@ document.addEventListener("talos:source-control-busy", (event) => {
 });
 
 const $ = (id: string) => document.getElementById(id)!;
+
+// Error memory uses the existing Chronicle IPC only; the root getter keeps
+// observations bound to the workspace that was active when they happened.
+const errorChronicle = new ErrorChronicleBridge({
+  root: () => getWindowValue("talos.workspace-root"),
+});
 
 type IdleWindow = Window & {
   requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
@@ -1183,6 +1190,18 @@ function onDiagnostics(diags: readonly Diagnostic[], doc: Text) {
       doc.lines
     )
   );
+  const errorRows = rows.filter((row) => row.severity === "error");
+  if (errorRows.length) {
+    const path = activeTab?.path ?? currentPath ?? breadcrumbPath ?? suggestedName ?? null;
+    void errorChronicle.recordDiagnostics(errorRows.map((row) => ({
+      path,
+      source: row.source,
+      message: row.message,
+      line: row.line,
+      column: row.column,
+      excerpt: doc.line(Math.min(Math.max(row.line, 1), doc.lines)).text,
+    })));
+  }
 }
 
 // ---------- Panel + tabs ----------
@@ -2278,13 +2297,16 @@ function handleRunEvent(event: RunEvent) {
   if (!activeRunId || event.id !== activeRunId) return;
   if (event.type === "start") {
     activeRunLanguage = event.language;
+    errorChronicle.beginRun(event.id, event.language, currentPath ?? breadcrumbPath ?? null);
     return;
   }
   if (event.type === "output") {
+    errorChronicle.captureRunOutput(event.id, event.stream, event.text);
     appendOut(event.text, event.stream === "stderr" ? "err" : "");
     return;
   }
   if (event.type === "error") {
+    void errorChronicle.failRun(event.id, event.message);
     appendOut(`${event.message}\n`, "err");
     return;
   }
@@ -2293,6 +2315,7 @@ function handleRunEvent(event: RunEvent) {
     `\n— ${activeRunLanguage} finished with exit code ${event.code} in ${ms} ms\n`,
     event.code === 0 ? "ok" : "err"
   );
+  void errorChronicle.finishRun(event.id, event.code);
   activeRunId = null;
   setRunInputVisible(false);
   clearActiveRunListener();
@@ -3236,7 +3259,17 @@ if (savedPanelTab && savedPanelTab in bottomViews) showTab(savedPanelTab as Bott
 if (getWindowValue("talos.outline-visible") === "true") toggleOutline(true);
 syncLayout("init");
 document.addEventListener("talos:workspace-change", refreshTitle);
+document.addEventListener("talos:workspace-files-changed", (event) => {
+  const detail = (event as CustomEvent<{ root?: string; paths?: string[] }>).detail;
+  if (detail?.root && Array.isArray(detail.paths)) {
+    void errorChronicle.linkPendingErrorsToChangedPaths(detail.root, detail.paths);
+  }
+});
 void listen<FileSavedNotice>("talos://file-saved", (event) => {
+  void errorChronicle.linkPendingErrorsToChangedPaths(
+    getWindowValue("talos.workspace-root") ?? "",
+    [event.payload.path]
+  );
   if (event.payload.owner !== getCurrentWindow().label) {
     const changedTab = editorTabs.find((tab) =>
       tab.path && documentKey(tab.path) === documentKey(event.payload.path) &&

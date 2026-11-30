@@ -9,7 +9,7 @@ Talos Chronicle is the local-first project memory engine for Talos Crest. It sto
 | C1 | Complete | SQLite storage, migrations, stable project identity, status/settings commands |
 | C2 | Complete | Bounded incremental indexing, ignore support, evidence, observations, events, searchable text, cancellation |
 | C3 | Complete | Bounded FTS search, timeline, observations, ADR-style decisions, evidence-backed commands |
-| C4 | Shipped with limits | Chronicle panel UI, local privacy controls, async commands, safe evidence links |
+| C4 | Shipped with limits | Chronicle panel UI, local privacy controls, async commands, safe evidence links, local error memory |
 | C5 | Not implemented | Optional semantic search and AI grounding |
 
 ## Storage layout
@@ -80,6 +80,20 @@ All Chronicle IPC commands move SQLite and filesystem work to `spawn_blocking`; 
 Cancellation is generation-based. Starting a new index increments the generation, and older jobs stop at their next check. `chronicle_index_cancel` increments the generation for the active job. A cancelled job commits bounded work already completed, skips pruning, and retains its last-good `index_state` rows so reported status remains accurate. Unreadable files and directories are logged and skipped rather than aborting a whole pass.
 
 The frontend coalesces progress and update events, tracks job identity so stale events are ignored, discards late responses after a query or workspace change, and resolves evidence paths only inside the active workspace. Chronicle indexing is not triggered by keystrokes or unsaved buffers; the explorer dispatches `talos:workspace-files-changed` and calls `chronicle_index_on_workspace_change`, which honours the settings gate.
+
+## Error memory
+
+The frontend records local editor errors and failed runs through `chronicle_observe`; it adds no schema and no new IPC command. SQLite work remains in the existing `spawn_blocking` command, and editor/run handlers only dispatch bounded, fire-and-forget IPC. Every write first checks `chronicle_status.settings.enabled` for the workspace that owned the observation; disabled Chronicle means no memory writes at all.
+
+Recorded kinds are deliberately narrow:
+
+- `diagnostic_error` — an error row produced by Talos's local, pattern-based diagnostics. It is a `verified` observation of what the editor reported, confidence `0.85`, with a workspace-relative path, line, column, source label, and a bounded excerpt.
+- `run_error` — a failed interactive run, including exit code and bounded stderr/stdout evidence, recorded once per run id, status `verified`, confidence `0.9`.
+- `error_preceded_change` — an inferred link between a recent error and a later file change, status `inferred`, confidence `0.68`. Its text says "Possible link" and never claims proven causality.
+
+Diagnostics are deduplicated by path, position, source, and a fingerprint of the redacted message, with bounded TTL and cache sizes so keystrokes cannot flood Chronicle. Pending errors are bounded, expire after fifteen minutes, and are matched only within the workspace where they were observed. Workbench file-change and file-saved events drive correlation; a link is recorded once per error/changed-path pair.
+
+Error text removes obvious secrets before IPC and neutralises benign marker words such as a parser's "token" so ordinary compiler messages are not swallowed by the stricter evidence redactor. Evidence remains bounded and workspace-relative; unsaved buffers are never indexed wholesale, and only a bounded diagnostic excerpt is sent. All of this is visible through the existing Chronicle Timeline and Search views.
 
 ## Privacy and untrusted content
 

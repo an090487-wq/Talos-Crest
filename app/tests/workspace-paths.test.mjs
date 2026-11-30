@@ -19,6 +19,7 @@ new Function("require", "module", "exports", compiled)(
 );
 const {
   resolveWorkspacePath,
+  toWorkspaceRelativePath,
   sameWorkspaceRoot,
   isInsideWorkspace,
   isReadOnlyAppImagePath,
@@ -42,6 +43,15 @@ test("traversal and empty paths are rejected", () => {
   assert.equal(resolveWorkspacePath("/work/project", "src/../../../etc/passwd"), null);
   assert.equal(resolveWorkspacePath("/work/project", ""), null);
   assert.equal(resolveWorkspacePath("/work/project", null), null);
+});
+
+test("absolute workspace paths become safe relative evidence paths", () => {
+  assert.equal(toWorkspaceRelativePath("/work/project", "/work/project/src/api.py"), "src/api.py");
+  assert.equal(toWorkspaceRelativePath("C:\\Work\\Project", "c:/work/project/src/api.py"), "src/api.py");
+  assert.equal(toWorkspaceRelativePath("/work/project", "/work/project-other/src/api.py"), null);
+  assert.equal(toWorkspaceRelativePath("/work/project", "/etc/passwd"), null);
+  assert.equal(toWorkspaceRelativePath("/work/project", "/work/project"), null);
+  assert.equal(toWorkspaceRelativePath("/work/project", null), null);
 });
 
 test("workspace root comparison is stable across separators and Windows case", () => {
