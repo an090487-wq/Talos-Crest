@@ -15,10 +15,16 @@ use talos_core::language::{Language, Registry};
 use tauri::{Emitter, Manager};
 
 mod chronicle;
+#[allow(dead_code)]
+mod embedded_assets {
+    include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
+}
 mod github;
 mod insights;
 mod terminal;
 mod workspace;
+
+use embedded_assets::EMBEDDED_ASSETS;
 
 static PROJECT_WATCHERS: OnceLock<Mutex<HashMap<String, notify::RecommendedWatcher>>> =
     OnceLock::new();
@@ -528,6 +534,59 @@ fn ext_dir() -> PathBuf {
     config_dir().join("extensions")
 }
 
+/// User-owned cache used when only the EXE is copied. It never shadows a real
+/// bundled folder; callers check the normal resource directory first.
+fn standalone_asset_dir() -> PathBuf {
+    config_dir().join("standalone-assets")
+}
+
+/// Write the embedded registry and language configs so a standalone EXE can
+/// serve the same offline catalogue as the portable folder.
+#[allow(dead_code)]
+fn extract_embedded_assets(root: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(root)?;
+    for (relative, bytes) in EMBEDDED_ASSETS {
+        let relative_path = Path::new(relative);
+        if relative_path
+            .components()
+            .any(|part| matches!(part, Component::ParentDir | Component::RootDir))
+        {
+            continue;
+        }
+        let target = root.join(relative_path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let current_length = fs::metadata(&target).ok().map(|metadata| metadata.len());
+        if current_length != Some(bytes.len() as u64) {
+            fs::write(&target, bytes)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn prepare_windows_assets() {
+    use std::os::windows::ffi::OsStrExt;
+
+    let asset_dir = standalone_asset_dir();
+    if extract_embedded_assets(&asset_dir).is_err() {
+        return;
+    }
+
+    // The standalone launcher places WebView2Loader.dll beside this executable.
+    // Keep the asset cache on the DLL search path for any later dynamic loads.
+    unsafe extern "system" {
+        fn SetDllDirectoryW(lp_path_name: *const u16) -> i32;
+    }
+    let wide: Vec<u16> = asset_dir
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let _ = unsafe { SetDllDirectoryW(wide.as_ptr()) };
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -923,6 +982,14 @@ fn default_registry(app: tauri::AppHandle) -> Result<String, String> {
     #[cfg(not(target_os = "android"))]
     if bundled.is_file() {
         return Ok(bundled.to_string_lossy().into_owned());
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let standalone = standalone_asset_dir().join("registry/index.json");
+        if standalone.is_file() {
+            return Ok(standalone.to_string_lossy().into_owned());
+        }
     }
 
     #[cfg(not(target_os = "android"))]
@@ -4167,6 +4234,8 @@ fn languages_dirs(resource_dir: Option<&Path>) -> Vec<PathBuf> {
     if let Some(resource_dir) = resource_dir {
         dirs.push(resource_dir.join("languages"));
     }
+    #[cfg(not(target_os = "android"))]
+    dirs.push(standalone_asset_dir().join("languages"));
     // Development checkouts only. Release builds use the bundled resource dir.
     #[cfg(debug_assertions)]
     dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../languages"));
@@ -5447,6 +5516,11 @@ mod tests {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // The standalone launcher supplies the WebView2 loader; unpack the bundled
+    // registry and language configs before Tauri serves either one.
+    #[cfg(target_os = "windows")]
+    prepare_windows_assets();
+
     // GTK on Wayland paints its own headerbar even when Tauri asks for no
     // decorations. Prefer X11 when it is available (Wayland sessions normally
     // provide XWayland) so Talos's own header is the only one users see. The
@@ -5565,4 +5639,50 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running Talos");
+}
+
+#[cfg(test)]
+mod standalone_asset_tests {
+    use super::*;
+
+    const WEBVIEW_LOADER: &[u8] = include_bytes!("../resources/WebView2Loader.dll");
+
+    fn u32_at(bytes: &[u8], offset: usize) -> u32 {
+        u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn embedded_webview_loader_is_a_pe_image() {
+        assert!(WEBVIEW_LOADER.len() > 100_000);
+        assert_eq!(&WEBVIEW_LOADER[..2], b"MZ");
+        let pe_offset = u32_at(WEBVIEW_LOADER, 0x3c) as usize;
+        assert_eq!(&WEBVIEW_LOADER[pe_offset..pe_offset + 4], b"PE\0\0");
+    }
+
+    #[test]
+    fn embedded_assets_cover_standalone_startup() {
+        assert!(EMBEDDED_ASSETS.iter().any(|(path, bytes)| {
+            *path == "registry/index.json" && bytes.len() > 1_000
+        }));
+        assert!(EMBEDDED_ASSETS
+            .iter()
+            .any(|(path, _)| *path == "languages/python.json"));
+        assert!(EMBEDDED_ASSETS.iter().all(|(_, bytes)| !bytes.is_empty()));
+    }
+
+    #[test]
+    fn extracted_assets_land_under_the_cache_root() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir()
+            .join(format!("talos-standalone-{}-{unique}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        extract_embedded_assets(&root).unwrap();
+        assert!(root.join("registry/index.json").is_file());
+        assert!(root.join("registry/extensions").is_dir());
+        assert!(root.join("languages/python.json").is_file());
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

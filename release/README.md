@@ -87,16 +87,18 @@ RHEL/AlmaLinux 9, and Alpine are not supported by this particular build.
 File: `windows/TalosCrest-Windows-x64-portable.zip`
 
 - For 64-bit Windows 10 or 11.
-- Extract the whole ZIP, then run `TalosCrest.exe`.
+- `TalosCrest.exe` is standalone. Copy only the EXE if you want; on first
+  launch it unpacks its runtime into `%LOCALAPPDATA%\TalosCrest` and caches
+  language grammars plus the offline catalogue under
+  `%APPDATA%\talos\standalone-assets`.
 - Needs the Microsoft Edge WebView2 Runtime. Windows 11 usually has it.
 - Not an ARM Windows build.
-- This is a portable folder, not a single-file EXE. `WebView2Loader.dll` must
-  stay beside `TalosCrest.exe`. If Windows says that DLL was not found, extract
-  the whole ZIP again and launch from the extracted folder instead of copying
-  only the EXE.
+- A `WebView2Loader.dll was not found` error should not occur with this EXE. If
+  Windows reports that the WebView2 Runtime itself is missing, install
+  WebView2 Runtime Evergreen from Microsoft.
 
 SHA-256:
-`fcf4f4dc0cd7a5a849d3424525c4e974589e1af1f49470294876c1f78be01de9`
+`f2135cafdfac789e605313649ff4290f5dbb1fac9de98c57938b8997a76472be`
 
 ## Android
 
