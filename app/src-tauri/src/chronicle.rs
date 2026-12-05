@@ -479,10 +479,10 @@ impl ChronicleDecisionInput {
         validate_optional_text("evidence", self.evidence.as_deref(), 20_000)?;
         validate_optional_text("sourcePath", self.source_path.as_deref(), 1_024)?;
         validate_decision_status(&self.status)?;
-        if let Some(id) = self.supersedes_id {
-            if id <= 0 {
-                return Err("supersedesId must be positive".to_string());
-            }
+        if let Some(id) = self.supersedes_id
+            && id <= 0
+        {
+            return Err("supersedesId must be positive".to_string());
         }
         validate_line(self.line)?;
         Ok(())
@@ -1047,10 +1047,10 @@ impl ChronicleStore {
         if id <= 0 {
             return Err("decision id must be positive".to_string());
         }
-        if let Some(value) = supersedes_id {
-            if value <= 0 {
-                return Err("supersedesId must be positive".to_string());
-            }
+        if let Some(value) = supersedes_id
+            && value <= 0
+        {
+            return Err("supersedesId must be positive".to_string());
         }
 
         let time = now_ms();
@@ -1152,7 +1152,7 @@ impl ChronicleStore {
                  FROM decisions
                  WHERE project_id = ?1 AND id = ?2",
                 params![self.project_id, id],
-                |row| decision_from_row(row),
+                decision_from_row,
             )
             .map_err(|e| format!("could not read Chronicle decision {id}: {e}"))?;
         decision.evidence = match decision.evidence_id {
@@ -1171,7 +1171,7 @@ impl ChronicleStore {
                  FROM observations
                  WHERE project_id = ?1 AND id = ?2",
                 params![self.project_id, id],
-                |row| observation_from_row(row),
+                observation_from_row,
             )
             .map_err(|e| format!("could not read Chronicle observation {id}: {e}"))?;
         observation.evidence = match observation.evidence_id {
@@ -1427,10 +1427,10 @@ pub(crate) async fn chronicle_set_decision_status(
 }
 
 pub fn chronicle_dir() -> Result<PathBuf, String> {
-    if let Ok(value) = std::env::var("XDG_DATA_HOME") {
-        if !value.is_empty() {
-            return Ok(PathBuf::from(value).join("talos").join("chronicle"));
-        }
+    if let Ok(value) = std::env::var("XDG_DATA_HOME")
+        && !value.is_empty()
+    {
+        return Ok(PathBuf::from(value).join("talos").join("chronicle"));
     }
 
     let home = std::env::var("HOME")
@@ -1651,7 +1651,7 @@ fn evidence_by_id(
          FROM evidence
          WHERE project_id = ?1 AND id = ?2",
         params![project_id, id],
-        |row| evidence_from_row(row),
+        evidence_from_row,
     )
     .optional()
     .map_err(|e| format!("could not read Chronicle evidence: {e}"))
@@ -1673,7 +1673,7 @@ fn primary_evidence(
                   id DESC
          LIMIT 1",
         params![project_id, source_path],
-        |row| evidence_from_row(row),
+        evidence_from_row,
     )
     .optional()
     .map_err(|e| format!("could not read Chronicle source evidence: {e}"))
@@ -1754,10 +1754,10 @@ fn validate_optional_text(name: &str, value: Option<&str>, max: usize) -> Result
 }
 
 fn validate_line(line: Option<i64>) -> Result<(), String> {
-    if let Some(line) = line {
-        if line <= 0 {
-            return Err("line must be a positive number".to_string());
-        }
+    if let Some(line) = line
+        && line <= 0
+    {
+        return Err("line must be a positive number".to_string());
     }
     Ok(())
 }
@@ -1838,10 +1838,10 @@ fn finish_index_job(project_id: &str, generation: u64) {
     let mut jobs = index_generations()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(job) = jobs.get_mut(project_id) {
-        if job.generation == generation {
-            job.active = false;
-        }
+    if let Some(job) = jobs.get_mut(project_id)
+        && job.generation == generation
+    {
+        job.active = false;
     }
 }
 
@@ -2833,10 +2833,12 @@ mod tests {
         let data_dir = temp.path().join("data");
 
         let store = ChronicleStore::open_in(&data_dir, &root).unwrap();
-        let mut settings = ChronicleSettings::default();
-        settings.max_file_bytes = 4_096;
-        settings.store_unsaved_content = true;
-        settings.exclude_patterns.push("generated/**".to_string());
+        let settings = ChronicleSettings {
+            max_file_bytes: 4_096,
+            store_unsaved_content: true,
+            exclude_patterns: vec!["generated/**".to_string()],
+            ..Default::default()
+        };
 
         store
             .set_settings(settings.clone())
@@ -2850,16 +2852,22 @@ mod tests {
 
     #[test]
     fn settings_validation_rejects_invalid_limits() {
-        let mut settings = ChronicleSettings::default();
-        settings.max_file_bytes = 0;
+        let settings = ChronicleSettings {
+            max_file_bytes: 0,
+            ..Default::default()
+        };
         assert!(settings.validate().is_err());
 
-        let mut settings = ChronicleSettings::default();
-        settings.max_evidence_chars = 9_000;
+        let settings = ChronicleSettings {
+            max_evidence_chars: 9_000,
+            ..Default::default()
+        };
         assert!(settings.validate().is_err());
 
-        let mut settings = ChronicleSettings::default();
-        settings.exclude_patterns.push(String::new());
+        let settings = ChronicleSettings {
+            exclude_patterns: vec![String::new()],
+            ..Default::default()
+        };
         assert!(settings.validate().is_err());
     }
 
@@ -3210,15 +3218,21 @@ mod tests {
 
     #[test]
     fn index_gate_respects_enabled_and_workspace_change_setting() {
-        let mut settings = ChronicleSettings::default();
-        assert!(index_allowed(&settings, IndexTrigger::Manual).unwrap());
-        assert!(index_allowed(&settings, IndexTrigger::WorkspaceChange).unwrap());
+        let defaults = ChronicleSettings::default();
+        assert!(index_allowed(&defaults, IndexTrigger::Manual).unwrap());
+        assert!(index_allowed(&defaults, IndexTrigger::WorkspaceChange).unwrap());
 
-        settings.index_on_workspace_change = false;
+        let settings = ChronicleSettings {
+            index_on_workspace_change: false,
+            ..defaults
+        };
         assert!(index_allowed(&settings, IndexTrigger::Manual).unwrap());
         assert!(!index_allowed(&settings, IndexTrigger::WorkspaceChange).unwrap());
 
-        settings.enabled = false;
+        let settings = ChronicleSettings {
+            enabled: false,
+            ..settings
+        };
         let error = index_allowed(&settings, IndexTrigger::Manual)
             .expect_err("disabled manual index should report an error");
         assert!(error.contains("disabled"));

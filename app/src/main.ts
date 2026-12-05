@@ -1856,19 +1856,30 @@ function syncActiveTabDirty() {
   }
 }
 
+let closeTabContextMenu: (() => void) | null = null;
+
 function showTabContextMenu(tab: EditorTab, x: number, y: number) {
-  document.querySelector(".document-tab-context")?.remove();
+  closeTabContextMenu?.();
   const menu = document.createElement("div");
   menu.className = "document-tab-context";
   menu.setAttribute("role", "menu");
   menu.style.left = `${Math.min(x, window.innerWidth - 180)}px`;
   menu.style.top = `${Math.min(y, window.innerHeight - 80)}px`;
+  const dismiss = (event: MouseEvent) => {
+    if (!menu.contains(event.target as Node)) close();
+  };
+  const close = () => {
+    menu.remove();
+    document.removeEventListener("pointerdown", dismiss);
+    if (closeTabContextMenu === close) closeTabContextMenu = null;
+  };
+  closeTabContextMenu = close;
   const closeItem = document.createElement("button");
   closeItem.type = "button";
   closeItem.setAttribute("role", "menuitem");
   closeItem.textContent = "Close Tab";
   closeItem.addEventListener("click", () => {
-    menu.remove();
+    close();
     void guard(() => closeEditorTab(tab));
   });
   const reopenItem = document.createElement("button");
@@ -1877,18 +1888,14 @@ function showTabContextMenu(tab: EditorTab, x: number, y: number) {
   reopenItem.textContent = "Reopen Closed Tab";
   reopenItem.disabled = recentlyClosedTabs.length === 0;
   reopenItem.addEventListener("click", () => {
-    menu.remove();
+    close();
     reopenEditorTab();
   });
   menu.append(closeItem, reopenItem);
   document.body.appendChild(menu);
-  const dismiss = (event: MouseEvent) => {
-    if (!menu.contains(event.target as Node)) {
-      menu.remove();
-      document.removeEventListener("pointerdown", dismiss);
-    }
-  };
-  window.setTimeout(() => document.addEventListener("pointerdown", dismiss), 0);
+  window.setTimeout(() => {
+    if (closeTabContextMenu === close) document.addEventListener("pointerdown", dismiss);
+  }, 0);
 }
 
 function activateEditorTab(tab: EditorTab | undefined) {

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { askConfirm } from "./ui/dialogs";
 import { workspaceRoot } from "./workspace";
+import { sameWorkspaceRoot } from "./workspace-paths";
 
 interface GitFileStatus {
   path: string;
@@ -112,7 +113,6 @@ function setRepoControlsEnabled(enabled: boolean): void {
     const node = document.getElementById(id) as HTMLButtonElement | HTMLSelectElement | HTMLTextAreaElement | null;
     if (node) node.disabled = !enabled;
   }
-  el<HTMLButtonElement>("sc-init").classList.toggle("hidden", enabled);
 }
 
 function absoluteRepoPath(relative: string): string {
@@ -141,6 +141,29 @@ function emptyRow(text: string): HTMLElement {
   return row;
 }
 
+// Git rename entries carry the original path in a separate record. Acting on
+// only the new path leaves the old deletion staged (or, for discard, deletes
+// the moved file without restoring the original), so both sides travel together.
+function entryPaths(entry: GitFileStatus): string[] {
+  return entry.originalPath && entry.originalPath !== entry.path
+    ? [entry.path, entry.originalPath]
+    : [entry.path];
+}
+
+function uniqueEntryPaths(items: GitFileStatus[]): string[] {
+  const seen = new Set<string>();
+  const paths: string[] = [];
+  for (const item of items) {
+    for (const path of entryPaths(item)) {
+      if (!seen.has(path)) {
+        seen.add(path);
+        paths.push(path);
+      }
+    }
+  }
+  return paths;
+}
+
 function renderFileGroup(containerId: string, items: GitFileStatus[], staged: boolean): void {
   const container = el(containerId);
   container.replaceChildren();
@@ -149,6 +172,7 @@ function renderFileGroup(containerId: string, items: GitFileStatus[], staged: bo
     return;
   }
 
+  const fragment = document.createDocumentFragment();
   for (const entry of items) {
     const row = document.createElement("div");
     row.className = `sc-row${entry.conflict ? " conflict" : ""}`;
@@ -181,16 +205,17 @@ function renderFileGroup(containerId: string, items: GitFileStatus[], staged: bo
     if (entry.conflict) {
       actions.append(actionButton("+", "Mark conflict resolved and stage", () => stagePaths([entry.path])));
     } else if (staged) {
-      actions.append(actionButton("−", "Unstage", () => unstagePaths([entry.path])));
+      actions.append(actionButton("−", "Unstage", () => unstagePaths(entryPaths(entry))));
     } else {
-      actions.append(actionButton("+", "Stage", () => stagePaths([entry.path])));
+      actions.append(actionButton("+", "Stage", () => stagePaths(entryPaths(entry))));
       actions.append(actionButton("⊘", "Add to .gitignore", () => ignorePaths([entry.path])));
-      actions.append(actionButton("×", "Discard local changes", () => discardPaths([entry.path])));
+      actions.append(actionButton("×", "Discard local changes", () => discardPaths(entryPaths(entry))));
     }
 
     row.append(marker, name, badge, actions);
-    container.append(row);
+    fragment.append(row);
   }
+  container.append(fragment);
 }
 
 function renderHistory(): void {
@@ -200,6 +225,7 @@ function renderHistory(): void {
     container.append(emptyRow("No commits yet."));
     return;
   }
+  const fragment = document.createDocumentFragment();
   for (const commit of commits) {
     const row = document.createElement("div");
     row.className = "sc-row";
@@ -220,8 +246,9 @@ function renderHistory(): void {
     badge.className = "sc-badge";
     badge.textContent = commit.date || commit.author;
     row.append(marker, name, badge);
-    container.append(row);
+    fragment.append(row);
   }
+  container.append(fragment);
 }
 
 function render(): void {
@@ -232,6 +259,7 @@ function render(): void {
   const focusedId = active instanceof HTMLElement ? active.id : "";
 
   setRepoControlsEnabled(hasRepo);
+  el<HTMLButtonElement>("sc-init").classList.toggle("hidden", hasRepo || !currentRoot);
   el("sc-repo").textContent = hasRepo
     ? `${repoInfo!.root} · ${repoInfo!.branch}${repoInfo!.upstream ? ` → ${repoInfo!.upstream}` : ""}${repoInfo!.detached ? " (detached)" : ""}`
     : currentRoot
@@ -297,6 +325,7 @@ async function refresh(): Promise<void> {
   const root = workspaceRoot();
   if (!root) {
     refreshGeneration += 1;
+    closeDiff(false);
     currentRoot = null;
     repoInfo = null;
     entries = [];
@@ -315,7 +344,12 @@ async function refresh(): Promise<void> {
     pendingRefresh = true;
     return;
   }
+  // A diff from the previous workspace (or the previous repository root) must
+  // not stay visible over a different set of changes.
+  const rootChanged = currentRoot !== null && !sameWorkspaceRoot(currentRoot, root);
+  if (rootChanged) closeDiff(false);
   const generation = ++refreshGeneration;
+  const previousRepoRoot = repoInfo?.root ?? null;
   currentRoot = root;
   refreshing = true;
   try {
@@ -324,6 +358,7 @@ async function refresh(): Promise<void> {
     if (generation !== refreshGeneration) return;
     repoInfo = repo;
     if (!repo) {
+      closeDiff(false);
       entries = [];
       branches = [];
       remotes = [];
@@ -332,6 +367,7 @@ async function refresh(): Promise<void> {
       setStatus("No Git repository found. Choose Initialize to create one.");
       return;
     }
+    if (previousRepoRoot && !sameWorkspaceRoot(previousRepoRoot, repo.root)) closeDiff(false);
     const [status, branchList, remoteList, log] = await Promise.all([
       invoke<GitFileStatus[]>("git_status", { root }),
       invoke<GitBranch[]>("git_branches", { root }),
@@ -373,33 +409,54 @@ async function requireRoot(): Promise<string> {
   return root;
 }
 
+// Git command lines are limited (32 KiB on Windows) and the backend caps one
+// request at 500 paths. Stage All on a large first import must still work, so
+// split path actions into batches and refresh once at the end.
+const GIT_PATH_BATCH = 200;
+
+async function invokeInPathBatches<T>(
+  paths: string[],
+  run: (batch: string[]) => Promise<T>,
+): Promise<T[]> {
+  const results: T[] = [];
+  for (let index = 0; index < paths.length; index += GIT_PATH_BATCH) {
+    results.push(await run(paths.slice(index, index + GIT_PATH_BATCH)));
+  }
+  return results;
+}
+
 async function stagePaths(paths: string[]): Promise<void> {
   const root = await requireRoot();
-  await invoke("git_stage", { root, paths });
+  await invokeInPathBatches(paths, (batch) => invoke("git_stage", { root, paths: batch }));
+  dropDiffForPaths(paths);
   await refresh();
 }
 
 async function unstagePaths(paths: string[]): Promise<void> {
   const root = await requireRoot();
-  await invoke("git_unstage", { root, paths });
+  await invokeInPathBatches(paths, (batch) => invoke("git_unstage", { root, paths: batch }));
+  dropDiffForPaths(paths);
   await refresh();
 }
 
 async function discardPaths(paths: string[]): Promise<void> {
   const root = await requireRoot();
   const label = paths.length === 1 ? paths[0] : `${paths.length} files`;
-  if (!(await askConfirm("Discard local changes?", `Discard local changes in ${label}? This cannot be undone.`, {
+  if (!(await askConfirm("Discard unstaged changes?", `Discard unstaged changes in ${label}? Staged changes are kept. This cannot be undone.`, {
     confirmLabel: "Discard",
     cancelLabel: "Keep",
     tone: "danger",
   }))) return;
-  await invoke("git_discard", { root, paths });
+  await invokeInPathBatches(paths, (batch) => invoke("git_discard", { root, paths: batch }));
+  dropDiffForPaths(paths);
   await refresh();
 }
 
 async function ignorePaths(paths: string[]): Promise<void> {
   const root = await requireRoot();
-  const added = await invoke<number>("git_ignore", { root, paths });
+  const counts = await invokeInPathBatches(paths, (batch) => invoke<number>("git_ignore", { root, paths: batch }));
+  const added = counts.reduce((total, count) => total + count, 0);
+  dropDiffForPaths(paths);
   await refresh();
   setStatus(added ? `Added ${added} rule${added === 1 ? "" : "s"} to .gitignore.` : "Those paths are already ignored.");
 }
@@ -416,6 +473,11 @@ function closeDiff(rerender = true): void {
   if (rerender && initialized) render();
 }
 
+// A mutation changes the side a diff was showing, so the old patch is stale.
+function dropDiffForPaths(paths: string[]): void {
+  if (selectedFile && paths.includes(selectedFile.path)) closeDiff(false);
+}
+
 function showDiff(title: string, text: string, openPath: string | null): void {
   el("sc-diff-name").textContent = title;
   el("sc-diff-text").textContent = text.trim() || "No textual changes.";
@@ -430,11 +492,13 @@ async function showFileDiff(entry: GitFileStatus): Promise<void> {
   selectedFile = { path: entry.path, staged: entry.staged };
   selectedCommit = null;
   let patch = await invoke<string>("git_diff", { root, path: entry.path, staged: entry.staged });
-  if (!patch.trim() && !entry.staged) {
+  if (!patch.trim() && !entry.staged && entry.status !== "deleted") {
     patch = await invoke<string>("git_file_preview", { root, path: entry.path });
   }
   if (request !== diffRequest) return;
-  showDiff(entry.path, patch, absoluteRepoPath(entry.path));
+  // A deleted file has no working copy to open; keep the diff but hide Open.
+  const openPath = entry.status === "deleted" ? null : absoluteRepoPath(entry.path);
+  showDiff(entry.path, patch, openPath);
   render();
 }
 
@@ -492,7 +556,12 @@ export function initSourceControl(): void {
       const root = await requireRoot();
       await invoke("git_checkout", { root, branch });
       await refresh();
-    }).catch(reportError);
+    }).catch((error) => {
+      // A failed checkout must snap the dropdown back to the real branch.
+      branchSelection = repoInfo?.branch ?? null;
+      render();
+      reportError(error);
+    });
   });
   el("sc-remote").addEventListener("change", (event) => {
     remoteSelection = (event.target as HTMLSelectElement).value || null;
@@ -506,12 +575,12 @@ export function initSourceControl(): void {
   });
   el("sc-stage-all").addEventListener("click", () => {
     void withGitAction(async () => {
-      await stagePaths(entries.filter((entry) => !entry.staged && !entry.conflict).map((entry) => entry.path));
+      await stagePaths(uniqueEntryPaths(entries.filter((entry) => !entry.staged && !entry.conflict)));
     }).catch(reportError);
   });
   el("sc-unstage-all").addEventListener("click", () => {
     void withGitAction(async () => {
-      await unstagePaths(entries.filter((entry) => entry.staged).map((entry) => entry.path));
+      await unstagePaths(uniqueEntryPaths(entries.filter((entry) => entry.staged)));
     }).catch(reportError);
   });
   el("sc-commit").addEventListener("click", () => {
@@ -581,8 +650,11 @@ export function initSourceControl(): void {
   document.addEventListener("talos:workspace-opened", scheduleRefresh);
   document.addEventListener("talos:workspace-files-changed", (event) => {
     const detail = (event as CustomEvent<{ root?: string }>).detail;
-    const activeRoot = repoInfo?.root ?? currentRoot;
-    if (detail?.root && activeRoot && detail.root !== activeRoot) return;
+    const root = workspaceRoot();
+    // The event carries the workspace root, which may be a subdirectory of the
+    // repository. Comparing it to the repository root skipped refreshes for
+    // every nested workspace.
+    if (detail?.root && root && !sameWorkspaceRoot(detail.root, root)) return;
     scheduleRefresh();
   });
 }

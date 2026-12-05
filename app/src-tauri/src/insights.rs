@@ -214,7 +214,7 @@ fn windows_process_cpu_100ns() -> Option<u64> {
 fn peak_rss_kb() -> u64 {
     #[cfg(target_os = "linux")]
     {
-        return fs::read_to_string("/proc/self/status")
+        fs::read_to_string("/proc/self/status")
             .ok()
             .and_then(|status| {
                 status
@@ -223,7 +223,7 @@ fn peak_rss_kb() -> u64 {
                     .and_then(|line| line.split_whitespace().nth(1))
                     .and_then(|value| value.parse::<u64>().ok())
             })
-            .unwrap_or(0);
+            .unwrap_or(0)
     }
 
     #[cfg(target_os = "windows")]

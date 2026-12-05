@@ -42,6 +42,24 @@ static CLOSE_WATCHDOG_TOKEN: AtomicU64 = AtomicU64::new(0);
 // Control refresh. Cache successful resolutions; failures are never cached so
 // a folder that later becomes a repository is detected correctly.
 static GIT_TOPLEVEL_CACHE: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+// Language configs are immutable for the life of a process, but the Explorer
+// requests the registry on every directory expansion and metadata lookup. Cache
+// the parsed registry per directory instead of re-reading and re-parsing every
+// `*.json` file each time.
+static LANGUAGE_REGISTRY_CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<Registry>>>> = OnceLock::new();
+
+fn cached_language_registry(dir: &Path) -> Option<Arc<Registry>> {
+    let mut cache = LANGUAGE_REGISTRY_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some(registry) = cache.get(dir) {
+        return Some(registry.clone());
+    }
+    let registry = Arc::new(Registry::load_dir(dir).ok()?);
+    cache.insert(dir.to_path_buf(), registry.clone());
+    Some(registry)
+}
 
 fn cached_git_toplevel(root: &str) -> Option<PathBuf> {
     GIT_TOPLEVEL_CACHE
@@ -50,6 +68,14 @@ fn cached_git_toplevel(root: &str) -> Option<PathBuf> {
         .unwrap_or_else(|error| error.into_inner())
         .get(root)
         .cloned()
+}
+
+fn clear_git_toplevel_cache() {
+    GIT_TOPLEVEL_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clear();
 }
 
 fn active_run_stdin_map() -> &'static Mutex<HashMap<String, ChildStdin>> {
@@ -157,11 +183,13 @@ fn decode_utf16_text(bytes: &[u8]) -> Option<String> {
         return None;
     };
     let payload = &bytes[offset..];
-    if payload.len() % 2 != 0 {
+    if !payload.len().is_multiple_of(2) {
         return None;
     }
     let units = payload
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|chunk| {
             if little_endian {
                 u16::from_le_bytes([chunk[0], chunk[1]])
@@ -505,15 +533,15 @@ fn clear_recent_workspaces() -> Result<(), String> {
 
 // ---------- config + extensions ----------
 pub(crate) fn config_dir() -> PathBuf {
-    if let Ok(x) = std::env::var("XDG_CONFIG_HOME") {
-        if !x.is_empty() {
-            return PathBuf::from(x).join("talos");
-        }
+    if let Ok(x) = std::env::var("XDG_CONFIG_HOME")
+        && !x.is_empty()
+    {
+        return PathBuf::from(x).join("talos");
     }
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.is_empty() {
-            return PathBuf::from(home).join(".config/talos");
-        }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home).join(".config/talos");
     }
     #[cfg(target_os = "windows")]
     if let Ok(appdata) = std::env::var("APPDATA") {
@@ -883,10 +911,10 @@ fn validate_extension_manifest(
                     return Err("snippet has an invalid prefix or oversized body".into());
                 }
                 for key in ["label", "description"] {
-                    if let Some(value) = snippet.get(key).and_then(serde_json::Value::as_str) {
-                        if value.len() > 160 {
-                            return Err(format!("snippet {key} is too long"));
-                        }
+                    if let Some(value) = snippet.get(key).and_then(serde_json::Value::as_str)
+                        && value.len() > 160
+                    {
+                        return Err(format!("snippet {key} is too long"));
                     }
                 }
                 if let Some(languages) = snippet.get("languages") {
@@ -1001,10 +1029,10 @@ fn default_registry(app: tauri::AppHandle) -> Result<String, String> {
     Ok(development.to_string_lossy().into_owned())
 }
 
-fn language_registry(resource_dir: Option<&Path>) -> Option<Registry> {
+fn language_registry(resource_dir: Option<&Path>) -> Option<Arc<Registry>> {
     languages_dirs(resource_dir)
         .iter()
-        .find_map(|dir| Registry::load_dir(dir).ok())
+        .find_map(|dir| cached_language_registry(dir))
 }
 
 fn language_for_path(path: &Path, registry: Option<&Registry>) -> String {
@@ -1273,7 +1301,7 @@ async fn scan_project(
     let resource_dir = app.path().resource_dir().ok();
     tauri::async_runtime::spawn_blocking(move || {
         let registry = language_registry(resource_dir.as_deref());
-        scan_project_tree(&root, &exclusions, show_hidden, show_ignored, registry.as_ref())
+        scan_project_tree(&root, &exclusions, show_hidden, show_ignored, registry.as_deref())
     })
     .await
     .map_err(|error| format!("project scan task failed: {error}"))?
@@ -1416,7 +1444,7 @@ fn list_project_directory_at(
         });
     }
 
-    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    entries.sort_by_key(|a| a.name.to_lowercase());
     let directory_text = directory.to_string_lossy().into_owned();
     let entry = ProjectEntry {
         path: directory_text.clone(),
@@ -1458,7 +1486,7 @@ async fn list_project_directory(
     let resource_dir = app.path().resource_dir().ok();
     tauri::async_runtime::spawn_blocking(move || {
         let registry = language_registry(resource_dir.as_deref());
-        list_project_directory_at(&root, &path, &exclusions, show_hidden, show_ignored, registry.as_ref())
+        list_project_directory_at(&root, &path, &exclusions, show_hidden, show_ignored, registry.as_deref())
     })
     .await
     .map_err(|error| format!("directory listing task failed: {error}"))?
@@ -1551,13 +1579,13 @@ fn move_project_entry_at(root: &str, from: &str, to: &str) -> Result<(), String>
     if source == destination {
         return Ok(());
     }
-    if let Some(parent) = destination.parent() {
-        if !parent.is_dir() {
-            return Err(format!(
-                "destination folder does not exist: {}",
-                parent.display()
-            ));
-        }
+    if let Some(parent) = destination.parent()
+        && !parent.is_dir()
+    {
+        return Err(format!(
+            "destination folder does not exist: {}",
+            parent.display()
+        ));
     }
     if destination.starts_with(&source) {
         return Err("a folder cannot be moved inside itself".to_string());
@@ -2112,7 +2140,7 @@ async fn workspace_entry_metadata(
             &exclusions,
             show_hidden,
             show_ignored,
-            registry.as_ref(),
+            registry.as_deref(),
         )
     })
     .await
@@ -2547,6 +2575,7 @@ struct GitCommit {
 const MAX_GIT_PATHS: usize = 500;
 const MAX_GIT_PATH_BYTES: usize = 4096;
 const MAX_GIT_PREVIEW_BYTES: usize = 256 * 1024;
+const MAX_GIT_DIFF_BYTES: usize = 2 * 1024 * 1024;
 
 fn validate_git_root(root: &str) -> Result<PathBuf, String> {
     if root.trim().is_empty() || root.len() > MAX_GIT_PATH_BYTES {
@@ -2571,6 +2600,10 @@ fn validate_git_paths(paths: Vec<String>) -> Result<Vec<String>, String> {
         {
             return Err("Invalid file path for Git".into());
         }
+        // Git commands run from the repository root, so every path must stay
+        // repository-relative. Reject absolute paths and `..` components here
+        // instead of relying on Git's pathspec parser to refuse them.
+        relative_git_path(path)?;
     }
     Ok(paths)
 }
@@ -2621,6 +2654,15 @@ fn git_toplevel(root: &str) -> Result<PathBuf, String> {
     if let Some(cached) = cached_git_toplevel(&cache_key) {
         return Ok(cached);
     }
+    git_toplevel_uncached(root)
+}
+
+// A Source Control refresh resolves the repository once from disk. This keeps
+// the fast cache for individual Git commands while still noticing a repository
+// created outside Talos (for example `git init` in a terminal), which would
+// otherwise keep resolving to a parent repository for the rest of the session.
+fn git_toplevel_uncached(root: &str) -> Result<PathBuf, String> {
+    let cache_key = root.to_string();
     let root_path = validate_git_root(root)?;
     let output = Command::new("git")
         .arg("-C")
@@ -2653,7 +2695,11 @@ fn git_toplevel(root: &str) -> Result<PathBuf, String> {
 fn git_command(root: &str) -> Result<Command, String> {
     let toplevel = git_toplevel(root)?;
     let mut cmd = Command::new("git");
-    cmd.arg("-C")
+    // Status paths are exact file names. Without literal pathspecs a file such
+    // as `a[1].txt` is treated as a glob and `git add`/`git clean` can touch a
+    // different file (`a1.txt`).
+    cmd.arg("--literal-pathspecs")
+        .arg("-C")
         .arg(toplevel)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0");
@@ -2673,6 +2719,19 @@ fn run_git(mut cmd: Command, action: &str) -> Result<String, String> {
         return Err(git_failure(action, &output));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn truncate_git_diff(mut text: String) -> String {
+    if text.len() <= MAX_GIT_DIFF_BYTES {
+        return text;
+    }
+    let mut cut = MAX_GIT_DIFF_BYTES;
+    while cut > 0 && !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    text.truncate(cut);
+    text.push_str("\n… diff truncated …\n");
+    text
 }
 
 fn run_git_combined(mut cmd: Command, action: &str) -> Result<String, String> {
@@ -2824,7 +2883,7 @@ async fn git_repo_info(root: String) -> Result<Option<GitRepoInfo>, String> {
         Err(error) => return Err(format!("could not run git: {error}")),
     }
 
-    let toplevel = git_toplevel(&root)?;
+    let toplevel = git_toplevel_uncached(&root)?;
 
     let mut branch_cmd = git_command(&root)?;
     branch_cmd.arg("symbolic-ref").arg("--short").arg("HEAD");
@@ -3000,10 +3059,27 @@ async fn git_pull(root: String, remote: Option<String>, branch: Option<String>) 
     git_sync_command(&root, remote, branch, "pull").await
 }
 
+fn git_has_upstream(root: &str) -> Result<bool, String> {
+    let mut cmd = git_command(root)?;
+    cmd.arg("rev-parse")
+        .arg("--abbrev-ref")
+        .arg("--symbolic-full-name")
+        .arg("@{u}");
+    let output = cmd
+        .output()
+        .map_err(|error| format!("could not run git: {error}"))?;
+    Ok(output.status.success() && !String::from_utf8_lossy(&output.stdout).trim().is_empty())
+}
+
 #[tauri::command]
 async fn git_push(root: String, remote: Option<String>, branch: Option<String>) -> Result<String, String> {
     let mut cmd = git_command(&root)?;
     cmd.arg("push");
+    // The first push from a new local branch should wire up tracking, otherwise
+    // Talos keeps reporting ↑0 ↓0 until the user configures it by hand.
+    if !git_has_upstream(&root)? {
+        cmd.arg("--set-upstream");
+    }
     if let Some(remote) = remote {
         cmd.arg("--").arg(validate_git_ref(&remote, "remote")?);
         if let Some(branch) = branch {
@@ -3016,6 +3092,19 @@ async fn git_push(root: String, remote: Option<String>, branch: Option<String>) 
 #[tauri::command]
 async fn git_log(root: String, limit: Option<usize>) -> Result<Vec<GitCommit>, String> {
     let limit = limit.unwrap_or(12).clamp(1, 100);
+    // A newly initialized repository has an unborn HEAD and `git log` exits
+    // with an error. That is a valid empty history, not a Source Control
+    // failure, so check for a commit before asking for the log.
+    let mut head = git_command(&root)?;
+    head.arg("rev-parse").arg("--verify").arg("--quiet").arg("HEAD");
+    let has_head = head
+        .output()
+        .map_err(|error| format!("could not run git: {error}"))?
+        .status
+        .success();
+    if !has_head {
+        return Ok(Vec::new());
+    }
     let mut cmd = git_command(&root)?;
     cmd.arg("log")
         .arg("-n")
@@ -3039,7 +3128,7 @@ async fn git_commit_diff(root: String, hash: String) -> Result<String, String> {
         .arg("--format=fuller")
         .arg("--no-color")
         .arg(hash);
-    run_git(cmd, "git show")
+    run_git(cmd, "git show").map(truncate_git_diff)
 }
 
 #[tauri::command]
@@ -3079,23 +3168,23 @@ async fn git_discard(root: String, paths: Vec<String>) -> Result<(), String> {
     if paths.is_empty() {
         return Ok(());
     }
-    // `git restore --` alone fails for untracked files and leaves staged
-    // additions in the index. Reset both index and worktree, then clean any
-    // file that is still untracked (including a newly staged addition).
-    let mut restore = git_command(&root)?;
-    restore
-        .arg("restore")
-        .arg("--staged")
-        .arg("--worktree")
-        .arg("--")
-        .args(&paths);
-    let restored = restore.output().is_ok_and(|output| output.status.success());
-    if !restored {
-        let mut cached = git_command(&root)?;
-        cached.arg("rm").arg("--cached").arg("--").args(&paths);
-        // Missing HEAD entries and untracked files are expected here; the
-        // clean pass below is what removes them from the worktree.
-        let _ = cached.output();
+    // Discard only the working-tree side. Staged changes belong to the Staged
+    // list and must survive: resetting the index here would silently throw
+    // away a partially staged file. Untracked paths are not in the index, so
+    // `git restore` cannot help; the clean pass below removes them.
+    for path in &paths {
+        let mut restore = git_command(&root)?;
+        restore.arg("restore").arg("--worktree").arg("--").arg(path);
+        let output = restore
+            .output()
+            .map_err(|error| format!("could not run git: {error}"))?;
+        if !output.status.success() {
+            let mut tracked = git_command(&root)?;
+            tracked.arg("ls-files").arg("--error-unmatch").arg("--").arg(path);
+            if tracked.output().is_ok_and(|output| output.status.success()) {
+                return Err(git_failure("git restore", &output));
+            }
+        }
     }
     let mut clean = git_command(&root)?;
     clean.arg("clean").arg("-f").arg("--").args(&paths);
@@ -3126,7 +3215,9 @@ async fn git_ignore(root: String, paths: Vec<String>) -> Result<usize, String> {
     let mut normalized = Vec::new();
     for path in paths {
         let relative = relative_git_path(&path)?;
-        let entry = relative.to_string_lossy().trim().to_string();
+        // Do not trim: leading and trailing spaces are valid in Git file names
+        // and `gitignore_pattern` escapes them in the generated rule.
+        let entry = relative.to_string_lossy().to_string();
         if !entry.is_empty() && !normalized.contains(&entry) {
             normalized.push(entry);
         }
@@ -3167,6 +3258,9 @@ async fn git_init(root: String) -> Result<String, String> {
     if !output.status.success() {
         return Err(git_failure("git init", &output));
     }
+    // The workspace may now resolve to this new repository instead of a parent
+    // one; drop cached toplevels so the next Git command re-resolves it.
+    clear_git_toplevel_cache();
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
@@ -3181,14 +3275,26 @@ async fn git_diff(root: String, path: String, staged: Option<bool>) -> Result<St
         cmd.arg("--cached");
     }
     cmd.arg("--").arg(path);
-    run_git(cmd, "git diff")
+    run_git(cmd, "git diff").map(truncate_git_diff)
 }
 
 #[tauri::command]
 async fn git_file_preview(root: String, path: String) -> Result<String, String> {
     let toplevel = git_toplevel(&root)?;
     let file = contained_git_file_in(&toplevel, &path)?;
-    let bytes = fs::read(&file).map_err(|error| format!("could not read file: {error}"))?;
+    // Untracked files can be arbitrarily large. Read only the preview window so
+    // clicking a generated or binary file in Source Control cannot load the
+    // whole thing into memory.
+    let handle = fs::File::open(&file).map_err(|error| format!("could not read file: {error}"))?;
+    let total = handle
+        .metadata()
+        .map(|metadata| metadata.len())
+        .unwrap_or_default();
+    let mut bytes = Vec::new();
+    handle
+        .take(MAX_GIT_PREVIEW_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("could not read file: {error}"))?;
     if bytes.contains(&0) {
         return Ok(format!("Binary file: {path}\nOpen it in the file viewer for a hex preview."));
     }
@@ -3200,7 +3306,7 @@ async fn git_file_preview(root: String, path: String) -> Result<String, String> 
         .map(|line| format!("+{line}"))
         .collect::<Vec<_>>()
         .join("\n");
-    let truncated = if bytes.len() > take {
+    let truncated = if total > take as u64 {
         "\n… preview truncated …"
     } else {
         ""
@@ -3215,6 +3321,11 @@ async fn git_file_preview(root: String, path: String) -> Result<String, String> 
 async fn git_commit(root: String, message: String) -> Result<String, String> {
     if message.trim().is_empty() {
         return Err("Commit message cannot be empty".into());
+    }
+    // The message travels as a command-line argument. Keep it well below the
+    // Windows 32 KiB limit and reject NUL bytes before spawning Git.
+    if message.len() > 16_000 || message.contains('\0') {
+        return Err("Commit message is too long or contains invalid characters".into());
     }
     let mut cmd = git_command(&root)?;
     cmd.arg("commit").arg("-m").arg(message);
@@ -3488,24 +3599,22 @@ fn ext_install(
         )
         .map_err(|e| e.to_string())?;
         if let Err(error) = write_atomic(&language_path, &pretty) {
-            if created_language_dir {
-                if let Err(cleanup_error) = fs::remove_dir(&language_dir) {
-                    if cleanup_error.kind() != std::io::ErrorKind::NotFound {
-                        return Err(format!("{error}; cleanup failed: {cleanup_error}"));
-                    }
-                }
+            if created_language_dir
+                && let Err(cleanup_error) = fs::remove_dir(&language_dir)
+                && cleanup_error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(format!("{error}; cleanup failed: {cleanup_error}"));
             }
             return Err(error);
         }
     }
     if let Err(error) = write_atomic(&manifest_path, &text) {
         let rollback = restore_file(&language_path, previous_language.as_deref());
-        if created_language_dir {
-            if let Err(cleanup_error) = fs::remove_dir(dir.join("languages")) {
-                if cleanup_error.kind() != std::io::ErrorKind::NotFound {
-                    return Err(format!("{error}; cleanup failed: {cleanup_error}"));
-                }
-            }
+        if created_language_dir
+            && let Err(cleanup_error) = fs::remove_dir(dir.join("languages"))
+            && cleanup_error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!("{error}; cleanup failed: {cleanup_error}"));
         }
         if let Err(rollback_error) = rollback {
             return Err(format!(
@@ -3762,27 +3871,27 @@ fn ext_remove(id: String) -> Result<(), String> {
         restore_state_after_remove(&old_state, &error)?;
         return Err(format!("could not remove extension '{id}': {error}"));
     }
-    if old_language.is_some() {
-        if let Err(error) = fs::remove_file(&language) {
-            let manifest_rollback = restore_file(&manifest, Some(&old_manifest));
-            let language_rollback = restore_file(&language, old_language.as_deref());
-            restore_state_after_remove(&old_state, &error)?;
-            if let Err(rollback_error) = manifest_rollback.and(language_rollback) {
-                return Err(format!(
-                    "{error}; extension removal rollback failed: {rollback_error}"
-                ));
-            }
+    if old_language.is_some()
+        && let Err(error) = fs::remove_file(&language)
+    {
+        let manifest_rollback = restore_file(&manifest, Some(&old_manifest));
+        let language_rollback = restore_file(&language, old_language.as_deref());
+        restore_state_after_remove(&old_state, &error)?;
+        if let Err(rollback_error) = manifest_rollback.and(language_rollback) {
             return Err(format!(
-                "could not remove language config for '{id}': {error}"
+                "{error}; extension removal rollback failed: {rollback_error}"
             ));
         }
+        return Err(format!(
+            "could not remove language config for '{id}': {error}"
+        ));
     }
     // Rollback data is only metadata for a previous version; a failed cleanup
     // must not turn a successful removal into an error.
-    if let Err(error) = fs::remove_dir_all(dir.join("rollback").join(&id)) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            eprintln!("could not clean up rollback metadata for '{id}': {error}");
-        }
+    if let Err(error) = fs::remove_dir_all(dir.join("rollback").join(&id))
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("could not clean up rollback metadata for '{id}': {error}");
     }
     Ok(())
 }
@@ -4226,10 +4335,10 @@ fn temporary_run_dir() -> Result<PathBuf, String> {
 
 fn languages_dirs(resource_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Ok(directory) = std::env::var("TALOS_LANG_DIR") {
-        if !directory.trim().is_empty() {
-            dirs.push(PathBuf::from(directory));
-        }
+    if let Ok(directory) = std::env::var("TALOS_LANG_DIR")
+        && !directory.trim().is_empty()
+    {
+        dirs.push(PathBuf::from(directory));
     }
     if let Some(resource_dir) = resource_dir {
         dirs.push(resource_dir.join("languages"));
@@ -4306,11 +4415,11 @@ async fn run_file(app: tauri::AppHandle, path: String) -> Result<RunResult, Stri
 fn resolve_language_for_path(resource_dir: Option<&Path>, path: &Path) -> Result<Language, String> {
     let mut found = None;
     for d in languages_dirs(resource_dir).iter() {
-        if let Ok(reg) = Registry::load_dir(d) {
-            if let Some(l) = reg.detect(path) {
-                found = Some(l.clone());
-                break;
-            }
+        if let Some(reg) = cached_language_registry(d)
+            && let Some(l) = reg.detect(path)
+        {
+            found = Some(l.clone());
+            break;
         }
     }
     if found.is_none() {
@@ -4337,7 +4446,7 @@ fn resolve_language_for_source(
 ) -> Result<Language, String> {
     let mut found = None;
     for d in languages_dirs(resource_dir).iter() {
-        if let Ok(reg) = Registry::load_dir(d) {
+        if let Some(reg) = cached_language_registry(d) {
             let lang = match language_id {
                 Some(id) => reg.by_id(id),
                 None => file_name.and_then(|name| reg.detect(Path::new(name))),
@@ -5090,8 +5199,8 @@ mod tests {
         let languages = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../languages");
         let result = run_source_impl(
             Some(&languages),
-            "print('Talos run test')".into(),
-            Some("python".into()),
+            "print('Talos run test')",
+            Some("python"),
             None,
         )
         .expect("the unsaved Python source should run");
@@ -5102,7 +5211,7 @@ mod tests {
 
     #[test]
     fn unsaved_source_without_a_language_returns_guidance() {
-        let error = match run_source_impl(None, "print('hello')".into(), None, None) {
+        let error = match run_source_impl(None, "print('hello')", None, None) {
             Err(error) => error,
             Ok(_) => panic!("no language should require user guidance"),
         };
@@ -5429,8 +5538,22 @@ mod tests {
         assert!(relative_git_path("../outside").is_err());
         assert!(relative_git_path("/etc/passwd").is_err());
         assert!(relative_git_path("src/main.ts").is_ok());
+        assert!(validate_git_paths(vec!["../outside".into()]).is_err());
+        assert!(validate_git_paths(vec!["/etc/passwd".into()]).is_err());
+        assert!(validate_git_paths(vec!["src/main.ts".into()]).is_ok());
         assert!(validate_git_ref("--upload-pack=x", "remote").is_err());
         assert!(validate_git_ref("origin", "remote").is_ok());
+    }
+
+    #[test]
+    fn oversized_diffs_are_truncated_at_a_character_boundary() {
+        // The cut point sits in the middle of the two-byte `é`, so the helper
+        // must move back to a valid boundary instead of panicking.
+        let prefix = "a".repeat(MAX_GIT_DIFF_BYTES - 1);
+        let truncated = truncate_git_diff(format!("{prefix}é"));
+        assert!(truncated.starts_with(&prefix));
+        assert!(!truncated.contains('é'));
+        assert!(truncated.ends_with("… diff truncated …\n"));
     }
 
     #[test]

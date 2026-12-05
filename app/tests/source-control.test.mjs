@@ -107,3 +107,58 @@ test("paths are confined to the repository and refs are validated", () => {
   assert.match(rust, /Path escapes the repository folder/);
   assert.match(rust, /git_paths_and_refs_reject_escapes/);
 });
+
+test("exact paths, bounded diffs, and empty repositories are handled", () => {
+  assert.match(rust, /--literal-pathspecs/);
+  assert.match(rust, /relative_git_path\(path\)\?;/);
+  assert.match(rust, /fn truncate_git_diff/);
+  assert.match(rust, /MAX_GIT_DIFF_BYTES/);
+  assert.match(rust, /take\(MAX_GIT_PREVIEW_BYTES as u64 \+ 1\)/);
+  assert.match(rust, /arg\("--verify"\)[\s\S]{0,60}arg\("--quiet"\)[\s\S]{0,60}arg\("HEAD"\)/);
+  assert.match(rust, /if !has_head \{\s*return Ok\(Vec::new\(\)\);/);
+});
+
+test("first push sets upstream and failed branches snap back", () => {
+  assert.match(rust, /fn git_has_upstream\(root: &str\)/);
+  assert.match(rust, /if !git_has_upstream\(&root\)\? \{\s*cmd\.arg\("--set-upstream"\);/);
+  assert.match(sourceControl, /branchSelection = repoInfo\?\.branch \?\? null;\s*render\(\);\s*reportError\(error\);/);
+});
+
+test("rename entries apply actions to both the new and original paths", () => {
+  assert.match(sourceControl, /function entryPaths\(entry: GitFileStatus\): string\[\]/);
+  assert.match(sourceControl, /entry\.originalPath && entry\.originalPath !== entry\.path/);
+  assert.match(sourceControl, /function uniqueEntryPaths\(items: GitFileStatus\[\]\): string\[\]/);
+  assert.match(sourceControl, /unstagePaths\(entryPaths\(entry\)\)/);
+  assert.match(sourceControl, /stagePaths\(entryPaths\(entry\)\)/);
+  assert.match(sourceControl, /discardPaths\(entryPaths\(entry\)\)/);
+  assert.match(sourceControl, /stagePaths\(uniqueEntryPaths\(/);
+  assert.match(sourceControl, /unstagePaths\(uniqueEntryPaths\(/);
+  assert.match(rust, /for path in &paths \{\s*let mut restore = git_command\(&root\)\?;/);
+});
+
+test("discard only touches the worktree and keeps staged content", () => {
+  assert.match(rust, /Discard only the working-tree side/);
+  assert.match(rust, /arg\("restore"\)\.arg\("--worktree"\)\.arg\("--"\)\.arg\(path\)/);
+  assert.match(rust, /arg\("ls-files"\)\.arg\("--error-unmatch"\)/);
+  assert.match(sourceControl, /Discard unstaged changes in \$\{label\}\? Staged changes are kept/);
+  assert.match(rust, /Commit message is too long or contains invalid characters/);
+});
+
+test("large path sets are batched below the backend limit", () => {
+  assert.match(sourceControl, /const GIT_PATH_BATCH = 200;/);
+  assert.match(sourceControl, /function invokeInPathBatches<T>/);
+  assert.match(sourceControl, /index \+= GIT_PATH_BATCH/);
+  assert.match(sourceControl, /invokeInPathBatches\(paths, \(batch\) => invoke\("git_stage"/);
+  assert.match(sourceControl, /invokeInPathBatches\(paths, \(batch\) => invoke\("git_unstage"/);
+  assert.match(sourceControl, /invokeInPathBatches\(paths, \(batch\) => invoke\("git_discard"/);
+  assert.match(sourceControl, /counts\.reduce\(\(total, count\) => total \+ count, 0\)/);
+});
+
+test("nested workspaces refresh and stale diffs close", () => {
+  assert.match(sourceControl, /const rootChanged = currentRoot !== null && !sameWorkspaceRoot\(currentRoot, root\);/);
+  assert.match(sourceControl, /if \(rootChanged\) closeDiff\(false\);/);
+  assert.match(sourceControl, /const root = workspaceRoot\(\);\s*\/\/[\s\S]{0,240}sameWorkspaceRoot\(detail\.root, root\)/);
+  assert.match(sourceControl, /function dropDiffForPaths\(paths: string\[\]\): void \{\s*if \(selectedFile && paths\.includes\(selectedFile\.path\)\) closeDiff\(false\);/);
+  assert.match(sourceControl, /dropDiffForPaths\(paths\);\s*await refresh\(\);/);
+  assert.match(sourceControl, /entry\.status === "deleted" \? null : absoluteRepoPath\(entry\.path\)/);
+});
