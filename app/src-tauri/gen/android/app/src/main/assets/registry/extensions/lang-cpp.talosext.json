@@ -14,7 +14,7 @@
     "extensions": [
       ".cpp"
     ],
-    "run": "g++ {file} -o {file}.talos-bin && {file}.talos-bin",
+    "run": "g++ {file} -o {output} && {output}",
     "build": null,
     "paths": []
   }

@@ -9,7 +9,7 @@
     "id": "rust",
     "name": "Rust",
     "extensions": [".rs"],
-    "run": "rustc {file} -o {file}.talos-bin && {file}.talos-bin",
+    "run": "rustc {file} -o {output} && {output}",
     "build": null,
     "paths": []
   }

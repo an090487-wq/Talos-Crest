@@ -113,6 +113,12 @@ test("every registry package exists locally and matches its declared checksum", 
       assert.ok(manifest.language?.id && manifest.language?.name);
       assert.ok(manifest.language.extensions?.length > 0);
       assert.ok(manifest.language.run?.trim());
+      // Compiled languages must write to the managed temp path, never beside
+      // the source file (which may be read-only inside an AppImage workspace).
+      assert.doesNotMatch(manifest.language.run, /\{file\}\.[\w-]+/, `${entry.id} writes beside the source`);
+      if (manifest.language.run.includes(" -o ")) {
+        assert.match(manifest.language.run, /\{output\}/, `${entry.id} must use {output} for build output`);
+      }
     } else if (entry.kind === "snippets") {
       assert.ok(Array.isArray(manifest.snippets));
       assert.ok(manifest.snippets.length >= 1 && manifest.snippets.length <= 200);

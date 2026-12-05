@@ -197,7 +197,7 @@
         "Language run configuration"
       ],
       "url": "extensions/lang-rust.talosext.json",
-      "sha256": "61b36bc046d0d17779e5208b912f12e99cc31f22983cc360cc7c5b97f57a25d7",
+      "sha256": "496253a736430d085b13cd4f150149c5487525ee78a89e85ef75b82ad8dbd249",
       "license": "MIT",
       "free": true,
       "updatedAt": "2026-11-21",
@@ -660,7 +660,7 @@
       "free": true,
       "updatedAt": "2026-11-21",
       "url": "extensions/lang-cpp.talosext.json",
-      "sha256": "abc205f6aa09a3abfc50a207e62c61008f776ca9ffaf90abc6ee8dffb8df2c73",
+      "sha256": "33b5a6bef96bc5739d1d0f458e9c0890b7b87a9b384af3370a547ac2761137db",
       "externalExecutables": [
         {
           "name": "g++",
