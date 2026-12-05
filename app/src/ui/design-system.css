@@ -784,6 +784,8 @@ dialog#command-palette.tc-command-dialog {
 }
 
 #breadcrumb-path {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--tc-text);
@@ -977,6 +979,7 @@ dialog#command-palette.tc-command-dialog {
 .tc-chronicle-dialog {
   width: min(920px, calc(100vw - 24px));
   max-height: min(760px, calc(100vh - 24px));
+  overflow: hidden;
   padding: 0;
   border: 1px solid var(--tc-border);
   border-radius: var(--tc-radius-lg);
@@ -1057,7 +1060,7 @@ dialog#command-palette.tc-command-dialog {
 
 .tc-chronicle-results {
   flex: 1;
-  min-height: 140px;
+  min-height: 96px;
   max-height: none;
   overflow-y: auto;
   padding: 8px;
