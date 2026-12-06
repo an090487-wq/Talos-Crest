@@ -69,6 +69,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getAllWebviewWindows } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { basicLinter, diagnosticsAvailability, setDiagnosticsLanguage } from "./diagnostics";
+import { sentinelDiagnosticsForState } from "./sentinel/diagnostics";
 import {
   lspActivate,
   lspComplete,
@@ -2769,8 +2770,8 @@ function refreshDiagnosticsAvailability(): void {
   }
 }
 
-function lspDiagnosticsExtra(): readonly Diagnostic[] {
-  return lspDiagnosticsForActive();
+function extraDiagnostics(state: EditorState): readonly Diagnostic[] {
+  return [...lspDiagnosticsForActive(), ...sentinelDiagnosticsForState(state, currentPath)];
 }
 
 async function openDefinitionAt(path: string, position: LspPosition): Promise<void> {
@@ -3003,7 +3004,7 @@ function createEditorState(doc: string, previous?: EditorState): EditorState {
       themeCompartment.of(previous ? themeCompartment.get(previous) ?? oneDark : oneDark),
       wrapCompartment.of(wordWrap ? EditorView.lineWrapping : []),
       lintGutter(),
-      basicLinter(onDiagnostics, lspDiagnosticsExtra),
+      basicLinter(onDiagnostics, extraDiagnostics),
       lspHoverExtension(),
       langCompartment.of(previous ? langCompartment.get(previous) ?? [] : []),
       EditorView.updateListener.of((u) => {
