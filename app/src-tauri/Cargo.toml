@@ -1,8 +1,10 @@
 [package]
 name = "talos-gui"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "Offline-first code editor with diagnostics, PDF preview, extensions, and local code execution"
+authors = ["Arman Babu Nadaf"]
+license = "MIT"
+homepage = "https://github.com/an090487-wq/Talos-Crest"
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

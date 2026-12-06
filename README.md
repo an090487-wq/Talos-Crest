@@ -22,6 +22,10 @@ npm install
 npm run tauri build -- --bundles deb
 ```
 
+The Debian package includes AppStream metadata for software centers, including
+the publisher, description, license, category, app icon, and a hosted UI
+screenshot.
+
 ### Android
 
 Install Android Studio and the Android SDK/NDK, JDK 17, and the Rust Android

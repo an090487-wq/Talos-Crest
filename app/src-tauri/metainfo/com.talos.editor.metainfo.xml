@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.talos.editor</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Talos Crest</name>
+  <summary>Offline-first code editor with diagnostics and local tools</summary>
+  <developer id="github.com.an090487-wq">
+    <name>Arman Babu Nadaf</name>
+  </developer>
+  <description>
+    <p>
+      Talos Crest is an offline-first desktop code editor with syntax-aware
+      editing, diagnostics, workspace navigation, and local code execution.
+    </p>
+    <p>
+      It also includes PDF and binary previews, extensions, templates, and
+      image editing tools. No account or telemetry is required.
+    </p>
+  </description>
+  <launchable type="desktop-id">Talos Crest.desktop</launchable>
+  <icon type="stock">talos-gui</icon>
+  <url type="homepage">https://github.com/an090487-wq/Talos-Crest</url>
+  <url type="bugtracker">https://github.com/an090487-wq/Talos-Crest/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/an090487-wq/Talos-Crest/main/docs/screenshots/talos-crest-linux.png</image>
+      <caption>Talos Crest code editor running on Linux</caption>
+    </screenshot>
+  </screenshots>
+  <categories>
+    <category>Development</category>
+    <category>IDE</category>
+    <category>TextEditor</category>
+  </categories>
+  <keywords>
+    <keyword>code</keyword>
+    <keyword>editor</keyword>
+    <keyword>offline</keyword>
+    <keyword>programming</keyword>
+  </keywords>
+</component>

@@ -7,5 +7,22 @@
         "title": "Talos Crest"
       }
     ]
+  },
+  "bundle": {
+    "publisher": "Arman Babu Nadaf",
+    "homepage": "https://github.com/an090487-wq/Talos-Crest",
+    "category": "DeveloperTool",
+    "shortDescription": "Offline-first code editor with diagnostics and local tools",
+    "longDescription": "Talos Crest is an offline-first desktop code editor with syntax-aware editing, diagnostics, workspace navigation, local code execution, PDF and binary previews, extensions, templates, and image editing tools. No account or telemetry is required.",
+    "license": "MIT",
+    "licenseFile": "../../LICENSE",
+    "copyright": "Copyright 2026 Arman Babu Nadaf",
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/share/metainfo/com.talos.editor.metainfo.xml": "metainfo/com.talos.editor.metainfo.xml"
+        }
+      }
+    }
   }
 }
