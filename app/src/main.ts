@@ -296,7 +296,26 @@ function applyBuiltinTheme(id: BuiltinThemeId, persist = true) {
   }
 }
 
+/**
+ * Swap the editor state without losing the reader's place.
+ *
+ * `EditorView.setState()` builds a fresh viewport and schedules its own
+ * measure. That measure can conclude the editor is scrolled to the bottom and
+ * snap to the end of the document, so a plain synchronous `scrollTop` write is
+ * not enough. Re-apply the offset after the measure, but only while the same
+ * document is still active. Without this, tab switches, theme changes, word
+ * wrap toggles, and the language reload that follows a save all jump away
+ * from where the user was reading.
+ */
+function restoreEditorScroll(scrollTop: number, tab: EditorTab | null): void {
+  view.scrollDOM.scrollTop = scrollTop;
+  requestAnimationFrame(() => {
+    if (activeTab === tab) view.scrollDOM.scrollTop = scrollTop;
+  });
+}
+
 function reconfigureTabThemes(theme: ReturnType<typeof buildTheme>) {
+  const scrollTop = view.scrollDOM.scrollTop;
   for (const tab of editorTabs) {
     tab.state = tab.state.update({
       effects: themeCompartment.reconfigure(theme),
@@ -304,6 +323,7 @@ function reconfigureTabThemes(theme: ReturnType<typeof buildTheme>) {
   }
   if (activeTab) {
     view.setState(activeTab.state);
+    restoreEditorScroll(scrollTop, activeTab);
     syncHistoryButtons(view.state);
   }
 }
@@ -365,7 +385,7 @@ function setWordWrap(enabled: boolean) {
   }
   if (activeTab) {
     view.setState(activeTab.state);
-    view.scrollDOM.scrollTop = scrollTop;
+    restoreEditorScroll(scrollTop, activeTab);
     syncHistoryButtons(view.state);
     view.focus();
   }
@@ -1933,8 +1953,9 @@ function activateEditorTab(tab: EditorTab | undefined) {
   savedDoc = tab.savedDoc;
   currentLanguageName = tab.languageName;
   setDiagnosticsLanguage(currentLanguageName);
+  const scrollTop = tab.scrollTop;
   view.setState(tab.state);
-  view.scrollDOM.scrollTop = tab.scrollTop;
+  restoreEditorScroll(scrollTop, tab);
   problemRows = tab.problemRows;
   if (!$("panel").classList.contains("hidden") && !$("problems").classList.contains("hidden")) {
     renderProblems();
@@ -2078,7 +2099,7 @@ async function setLanguage(fileName: string) {
     // the offset every save would jump the reader back to line 1.
     const scrollTop = view.scrollDOM.scrollTop;
     view.setState(target.state);
-    view.scrollDOM.scrollTop = scrollTop;
+    restoreEditorScroll(scrollTop, target);
     currentLanguageName = target.languageName;
     setDiagnosticsLanguage(currentLanguageName);
     updateActiveFileStatus();

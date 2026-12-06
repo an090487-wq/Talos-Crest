@@ -406,6 +406,12 @@ input:focus-visible,
   column-gap: var(--tc-space-3);
   row-gap: var(--toolbar-gap, var(--tc-space-2));
   flex-wrap: nowrap;
+  /* The action row is a horizontal scroller, but its children still report
+   * their full width to the header's scroll area. Clipping here keeps the
+   * document from gaining a page-wide horizontal scrollbar on narrower
+   * windows; `clip` is used instead of `hidden` so the header itself never
+   * becomes a vertically scrolling container. */
+  overflow-x: clip;
 }
 
 .tc-title-area {

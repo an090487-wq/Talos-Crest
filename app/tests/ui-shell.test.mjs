@@ -62,6 +62,31 @@ test("narrow layouts keep the editor usable", () => {
   assert.match(html, /#pdf-bar \{ display: flex; flex-wrap: wrap;/);
 });
 
+test("tool views stay reachable at the minimum window size", () => {
+  // Tauri allows the window to shrink to 480x360. At that size the docked
+  // Explorer and Source Control panes are shorter than their own toolbars, so
+  // they must scroll instead of clipping the privacy note, commit box, and
+  // status line behind `overflow: hidden`.
+  assert.match(html, /@media \(max-height: 520px\) \{[\s\S]*?#arch-window \{ overflow-y: auto; \}[\s\S]*?#arch-content \{ flex: 0 0 auto; min-height: 180px; \}/);
+  assert.match(html, /@media \(max-height: 520px\) \{[\s\S]*?#source-control-pane \{ overflow-y: auto; \}[\s\S]*?#sc-sections \{ flex: 0 0 auto; overflow: visible; \}/);
+  // The overlay drawer must anchor to the whole editor region; anchoring to
+  // #main (below the breadcrumb and tab strip) leaves almost no visible form.
+  assert.match(html, /#editor-region \{ position: relative; \}\s*#main \{ position: static; flex-direction: column; \}/);
+});
+
+test("the shell never gains a page-wide horizontal scrollbar", () => {
+  // The action row is a horizontal scroller; without clipping its intrinsic
+  // width leaks into the document and the whole shell scrolls sideways.
+  assert.match(css, /\.tc-app-header \{[\s\S]*?overflow-x: clip;/);
+});
+
+test("the calculator dialog can use its wider keypad", () => {
+  // `dialog.workspace-dialog` sets the generic 620px width. The calculator
+  // rule needs element-qualified specificity to win and reach 880px.
+  assert.match(html, /dialog\.calc-dialog \{ width: min\(880px, calc\(100vw - 24px\)\); \}/);
+  assert.match(html, /<dialog id="calc-dialog" class="workspace-dialog calc-dialog"/);
+});
+
 test("design-system controls keep focus and empty states readable", () => {
   assert.match(css, /\.tc-empty \{[^}]*font-size: var\(--font-sm, 11px\);/);
   assert.match(css, /\.tc-activity-bar \{[^}]*overflow-y: auto;/);
@@ -245,12 +270,22 @@ test("file-open failures surface globally and optional language failures never b
   assert.match(main, /as plain text/);
 });
 
-test("loading a language after save keeps the editor scroll position", () => {
-  // saveFile() re-runs setLanguage(); setState() rebuilds the view and resets
-  // its scroll offset, which used to jump readers back to line 1 on save.
+test("state swaps preserve the editor scroll position", () => {
+  // EditorView.setState() schedules its own measure, which can snap a fresh
+  // viewport to the end of the document. Every state swap must therefore go
+  // through the deferred restore helper.
+  assert.match(
+    main,
+    /function restoreEditorScroll\(scrollTop: number, tab: EditorTab \| null\): void \{[\s\S]{0,260}requestAnimationFrame\([\s\S]{0,140}view\.scrollDOM\.scrollTop = scrollTop;/,
+  );
+  const activate = main.slice(main.indexOf("function activateEditorTab("), main.indexOf("function closeEditorTab("));
+  assert.match(activate, /const scrollTop = tab\.scrollTop;/);
+  assert.match(activate, /view\.setState\(tab\.state\);\s*\n\s*restoreEditorScroll\(scrollTop, tab\);/);
+  assert.match(main, /function reconfigureTabThemes[\s\S]{0,500}restoreEditorScroll\(scrollTop, activeTab\)/);
+  assert.match(main, /function setWordWrap[\s\S]{0,500}restoreEditorScroll\(scrollTop, activeTab\)/);
   const setLanguage = main.slice(main.indexOf("async function setLanguage("), main.indexOf("async function loadPath("));
   assert.match(setLanguage, /const scrollTop = view\.scrollDOM\.scrollTop;/);
-  assert.match(setLanguage, /view\.setState\(target\.state\);\s*\n\s*view\.scrollDOM\.scrollTop = scrollTop;/);
+  assert.match(setLanguage, /view\.setState\(target\.state\);\s*\n\s*restoreEditorScroll\(scrollTop, target\);/);
 });
 
 test("desktop runs expose a live stdin channel for interactive input", () => {

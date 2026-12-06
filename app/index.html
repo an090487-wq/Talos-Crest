@@ -495,7 +495,10 @@
       #symbol-dialog .workspace-dialog-status { min-height: 25px; }
 
       /* Talos Calc — loaded only when a tool entry activates it. */
-      .calc-dialog { width: min(880px, calc(100vw - 24px)); }
+      /* Use the element in the selector so this outranks
+         `dialog.workspace-dialog`; otherwise the calculator is stuck at the
+         generic 620px dialog width and its keypad is needlessly cramped. */
+      dialog.calc-dialog { width: min(880px, calc(100vw - 24px)); }
       .calc-dialog > header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); row-gap: 4px; padding: 8px 10px; }
       .calc-dialog > header > strong { font-size: var(--font-sm); letter-spacing: .1em; }
       .calc-modes { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--bg); }
@@ -650,7 +653,12 @@
           touch-action: manipulation;
         }
         #active-file-name { max-width: 110px; }
-        #main { flex-direction: column; }
+        /* Let the Source Control drawer position against the whole editor
+           region, including the breadcrumb and tab strip. Anchoring it to the
+           shorter #main box leaves only a sliver of the commit form visible on
+           a 360px-tall window. */
+        #editor-region { position: relative; }
+        #main { position: static; flex-direction: column; }
         /* Source Control stays an overlay sidebar; it must never become a
            second bottom panel stacked above the Terminal/Output panel. */
         #main.side-pane-open > #source-control-pane {
@@ -730,6 +738,17 @@
            squeezing the editor below a readable width. */
         #architecture:not(.fullscreen) { flex: 0 0 min(240px, 52vw); width: min(240px, 52vw); max-width: 320px; }
         #explorer-splitter { display: none; }
+      }
+
+      /* The window can shrink to 360px tall, which leaves the docked Explorer
+         and Source Control panes shorter than their toolbars. Let the panes
+         scroll as a whole so the privacy note, summary, commit box, and status
+         line stay reachable instead of being clipped by `overflow: hidden`. */
+      @media (max-height: 520px) {
+        #arch-window { overflow-y: auto; }
+        #arch-content { flex: 0 0 auto; min-height: 180px; }
+        #source-control-pane { overflow-y: auto; }
+        #sc-sections { flex: 0 0 auto; overflow: visible; }
       }
 
       html[data-layout-mode="large"] {
