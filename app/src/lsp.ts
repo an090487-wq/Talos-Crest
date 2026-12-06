@@ -1,0 +1,893 @@
+// Real Language Server Protocol client.
+//
+// The Rust side (`app/src-tauri/src/lsp.rs`) owns the server process and
+// frames JSON-RPC over stdio. This module speaks the protocol: initialize,
+// document synchronisation, diagnostics, completion, hover, go-to-definition,
+// and formatting.
+//
+// It is deliberately honest. A server is only started when the language config
+// names one and the executable is installed. When no server is available the
+// status text says so, and Talos's local pattern checks remain the only
+// diagnostics.
+
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { Text } from "@codemirror/state";
+import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
+import type { Diagnostic } from "@codemirror/lint";
+import { hoverTooltip } from "@codemirror/view";
+import type { EditorView } from "@codemirror/view";
+import type { Extension } from "@codemirror/state";
+
+export interface LspPosition {
+  line: number;
+  character: number;
+}
+
+export interface LspRange {
+  start: LspPosition;
+  end: LspPosition;
+}
+
+export interface LspServerInfo {
+  language_id: string;
+  language_name: string;
+  command: string;
+  args: string[];
+  available: boolean;
+}
+
+export type LspStatusKind =
+  | "idle"
+  | "no-server"
+  | "not-installed"
+  | "starting"
+  | "ready"
+  | "error";
+
+interface LspDiagnostic {
+  range: LspRange;
+  severity?: number;
+  message: string;
+  source?: string;
+  code?: unknown;
+}
+
+interface LspCompletionItem {
+  label: string;
+  kind?: number;
+  detail?: string;
+  documentation?: unknown;
+  insertText?: string;
+  insertTextFormat?: number;
+  textEdit?: {
+    newText?: string;
+    range?: LspRange;
+    insert?: LspRange;
+    replace?: LspRange;
+  };
+  sortText?: string;
+}
+
+interface LspMessage {
+  jsonrpc?: string;
+  id?: number | string | null;
+  method?: string;
+  params?: unknown;
+  result?: unknown;
+  error?: { code?: number; message?: string };
+}
+
+interface PublishDiagnosticsParams {
+  uri: string;
+  diagnostics?: LspDiagnostic[];
+}
+
+interface ActiveDocument {
+  uri: string;
+  path: string;
+  version: number;
+  text: string;
+}
+
+interface ActiveSession {
+  id: number;
+  languageId: string;
+  languageName: string;
+  root: string | null;
+  initialized: boolean;
+  doc: ActiveDocument | null;
+  capabilities: {
+    completion: boolean;
+    hover: boolean;
+    definition: boolean;
+    formatting: boolean;
+  };
+}
+
+type DefinitionHandler = (path: string, position: LspPosition) => void | Promise<void>;
+
+const COMPLETION_KIND: Record<number, string> = {
+  1: "text",
+  2: "method",
+  3: "function",
+  4: "function",
+  5: "property",
+  6: "variable",
+  7: "class",
+  8: "interface",
+  9: "namespace",
+  10: "property",
+  11: "constant",
+  12: "constant",
+  13: "enum",
+  14: "keyword",
+  15: "text",
+  16: "constant",
+  17: "text",
+  18: "text",
+  20: "constant",
+  21: "constant",
+  22: "class",
+  23: "text",
+  24: "keyword",
+  25: "type",
+};
+
+const SEVERITY: Record<number, Diagnostic["severity"]> = {
+  1: "error",
+  2: "warning",
+  3: "info",
+  4: "hint",
+};
+
+let active: ActiveSession | null = null;
+let starting: Promise<ActiveSession | null> | null = null;
+let nextRequestId = 1;
+let statusKind: LspStatusKind = "idle";
+let statusDetail = "";
+
+const pending = new Map<
+  number,
+  { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: number }
+>();
+const diagnosticsByUri = new Map<string, Diagnostic[]>();
+const serverCache = new Map<string, LspServerInfo | null>();
+
+let listenersInstalled: Promise<void> | null = null;
+let statusListener: (() => void) | null = null;
+let definitionHandler: DefinitionHandler | null = null;
+let notifier: ((message: string) => void) | null = null;
+
+// ---------- pure helpers ----------
+
+export function offsetToLspPosition(doc: Text, offset: number): LspPosition {
+  const clamped = Math.max(0, Math.min(offset, doc.length));
+  const line = doc.lineAt(clamped);
+  return { line: line.number - 1, character: clamped - line.from };
+}
+
+export function lspPositionToOffset(doc: Text, position: LspPosition): number {
+  const requested = Number.isFinite(position?.line) ? Math.trunc(position.line) : 0;
+  const lineNumber = Math.max(1, Math.min(requested + 1, doc.lines));
+  const line = doc.line(lineNumber);
+  const character = Number.isFinite(position?.character) ? Math.max(0, Math.trunc(position.character)) : 0;
+  return Math.min(line.from + character, line.to);
+}
+
+export function lspSeverityToCm(severity: number | undefined): Diagnostic["severity"] {
+  return SEVERITY[severity ?? 0] ?? "info";
+}
+
+export function lspDiagnosticsToCm(
+  doc: Text,
+  diagnostics: readonly LspDiagnostic[],
+  fallbackSource: string,
+): Diagnostic[] {
+  return diagnostics
+    .map((diagnostic) => {
+      const from = lspPositionToOffset(doc, diagnostic.range.start);
+      let to = lspPositionToOffset(doc, diagnostic.range.end);
+      if (to < from) to = from;
+      if (to === from && from < doc.length) to = from + 1;
+      return {
+        from,
+        to,
+        severity: lspSeverityToCm(diagnostic.severity),
+        message: diagnostic.message || "Language server reported a problem.",
+        source: diagnostic.source?.trim() || fallbackSource,
+      };
+    })
+    .sort((left, right) => left.from - right.from || left.to - right.to);
+}
+
+/** Converts LSP hover contents (MarkupContent, MarkedString, or arrays). */
+export function lspHoverText(contents: unknown): string {
+  if (contents === null || contents === undefined) return "";
+  if (typeof contents === "string") return contents;
+  if (Array.isArray(contents)) {
+    return contents
+      .map((part) => lspHoverText(part))
+      .filter((part) => part.trim().length > 0)
+      .join("\n\n");
+  }
+  if (typeof contents === "object") {
+    const value = (contents as { value?: unknown }).value;
+    const language = (contents as { language?: unknown }).language;
+    if (typeof value === "string") {
+      return typeof language === "string" && language
+        ? `\`\`\`${language}\n${value}\n\`\`\``
+        : value;
+    }
+  }
+  return "";
+}
+
+/** Strips LSP snippet placeholders so plain insertion never shows `${1:x}`. */
+export function snippetToPlainText(text: string): string {
+  return text
+    .replace(/\$\{\d+:([^}]*)\}/g, "$1")
+    .replace(/\$\{\d+\}/g, "")
+    .replace(/\$(\d+)/g, "")
+    .replace(/\\\$/g, "$");
+}
+
+export function lspCompletionOptions(items: readonly LspCompletionItem[]): Completion[] {
+  return items.map((item) => {
+    const edit = item.textEdit;
+    const snippet = item.insertTextFormat === 2;
+    const insert =
+      edit?.newText ?? item.insertText ?? item.label;
+    const plain = snippet ? snippetToPlainText(insert) : insert;
+    const range = edit?.range ?? edit?.replace ?? edit?.insert;
+    const option: Completion = {
+      label: item.label,
+      detail: item.detail,
+      info: lspHoverText(item.documentation) || undefined,
+      type: COMPLETION_KIND[item.kind ?? 0] ?? "text",
+      sortText: item.sortText,
+    };
+    option.apply = (view: EditorView, _completion, from: number, to: number) => {
+      let start = from;
+      let end = to;
+      if (range) {
+        start = lspPositionToOffset(view.state.doc, range.start);
+        end = lspPositionToOffset(view.state.doc, range.end);
+      }
+      view.dispatch({
+        changes: { from: start, to: end, insert: plain },
+        selection: { anchor: start + plain.length },
+        userEvent: "input.complete",
+      });
+    };
+    return option;
+  });
+}
+
+/** True when the file URI points at a local file the workspace can open. */
+export function uriToPath(uri: string): string | null {
+  try {
+    const url = new URL(uri);
+    if (url.protocol !== "file:") return null;
+    let pathname = decodeURIComponent(url.pathname);
+    if (/^\/[A-Za-z]:\//.test(pathname)) pathname = pathname.slice(1);
+    if (!pathname) return null;
+    return pathname;
+  } catch {
+    return null;
+  }
+}
+
+export function pathToUri(path: string): string {
+  const normalized = path.replace(/\\/g, "/");
+  const absolute = normalized.startsWith("/") ? normalized : `/${normalized}`;
+  const encoded = absolute
+    .split("/")
+    .map((segment) => encodeURIComponent(segment).replace(/%3A/gi, ":"))
+    .join("/");
+  return `file://${encoded}`;
+}
+
+// ---------- status ----------
+
+function setStatus(kind: LspStatusKind, detail: string): void {
+  statusKind = kind;
+  statusDetail = detail;
+  statusListener?.();
+}
+
+export function lspStatusKind(): LspStatusKind {
+  return statusKind;
+}
+
+/** Honest sentence describing the current language-server situation. */
+export function lspStatusText(): string {
+  return statusDetail;
+}
+
+export function setLspStatusListener(listener: (() => void) | null): void {
+  statusListener = listener;
+}
+
+export function setLspDefinitionHandler(handler: DefinitionHandler | null): void {
+  definitionHandler = handler;
+}
+
+export function setLspNotifier(notify: ((message: string) => void) | null): void {
+  notifier = notify;
+}
+
+function notify(message: string): void {
+  notifier?.(message);
+}
+
+// ---------- transport ----------
+
+function send(session: ActiveSession, message: LspMessage): Promise<void> {
+  return invoke("lsp_send", { session: session.id, message });
+}
+
+function notifyServer(session: ActiveSession, method: string, params: unknown): Promise<void> {
+  return send(session, { jsonrpc: "2.0", method, params });
+}
+
+function request(
+  session: ActiveSession,
+  method: string,
+  params: unknown,
+  timeoutMs = 15000,
+): Promise<unknown> {
+  const id = nextRequestId++;
+  return new Promise((resolve, reject) => {
+    const timer = (typeof window !== "undefined" ? window.setTimeout : setTimeout)(() => {
+      pending.delete(id);
+      reject(new Error(`${method} timed out`));
+    }, timeoutMs);
+    pending.set(id, { resolve, reject, timer });
+    send(session, { jsonrpc: "2.0", id, method, params }).catch((error) => {
+      window.clearTimeout(timer);
+      pending.delete(id);
+      reject(error instanceof Error ? error : new Error(String(error)));
+    });
+  });
+}
+
+function ensureListening(): Promise<void> {
+  if (!listenersInstalled) {
+    listenersInstalled = (async () => {
+      await listen<{ session: number; message: LspMessage }>("talos://lsp-message", (event) => {
+        handleMessage(event.payload.session, event.payload.message);
+      });
+      await listen<{ session: number; reason: string }>("talos://lsp-exit", (event) => {
+        handleExit(event.payload.session, event.payload.reason);
+      });
+    })();
+  }
+  return listenersInstalled;
+}
+
+function handleMessage(sessionId: number, message: LspMessage): void {
+  if (!active || active.id !== sessionId) return;
+
+  if (message.id !== undefined && message.id !== null && message.method === undefined) {
+    const entry = pending.get(Number(message.id));
+    if (!entry) return;
+    pending.delete(Number(message.id));
+    window.clearTimeout(entry.timer);
+    if (message.error) {
+      entry.reject(new Error(message.error.message || "Language server error"));
+    } else {
+      entry.resolve(message.result);
+    }
+    return;
+  }
+
+  if (typeof message.method === "string") {
+    if (message.id !== undefined && message.id !== null) {
+      respondToServerRequest(active, message);
+      return;
+    }
+    switch (message.method) {
+      case "textDocument/publishDiagnostics":
+        updateDiagnostics(message.params as PublishDiagnosticsParams);
+        break;
+      case "window/showMessage":
+        handleShowMessage(message.params);
+        break;
+      default:
+        break;
+    }
+  }
+}
+
+function respondToServerRequest(session: ActiveSession, message: LspMessage): void {
+  let result: unknown = null;
+  if (message.method === "workspace/configuration") {
+    const items = (message.params as { items?: unknown[] } | undefined)?.items ?? [];
+    result = items.map(() => null);
+  } else if (message.method === "workspace/applyEdit") {
+    result = {
+      applied: false,
+      failureReason:
+        "Talos does not apply workspace edits from language servers; only explicit editor actions change files.",
+    };
+  }
+  void send(session, { jsonrpc: "2.0", id: message.id, result }).catch(() => {});
+}
+
+function handleShowMessage(params: unknown): void {
+  const message = (params as { message?: unknown } | undefined)?.message;
+  if (typeof message === "string" && message.trim()) notify(message.trim());
+}
+
+function handleExit(sessionId: number, reason: string): void {
+  if (!active || active.id !== sessionId) return;
+  const name = active.languageName;
+  active = null;
+  for (const [id, entry] of pending) {
+    window.clearTimeout(entry.timer);
+    entry.reject(new Error("Language server stopped."));
+    pending.delete(id);
+  }
+  diagnosticsByUri.clear();
+  setStatus("error", `${name} language server stopped: ${reason}. Talos local checks remain active.`);
+  statusListener?.();
+}
+
+function updateDiagnostics(params: PublishDiagnosticsParams): void {
+  const session = active;
+  if (!session?.doc || !params || params.uri !== session.doc.uri) return;
+  const source = `${session.languageName} language server`;
+  const doc = Text.of(session.doc.text.split("\n"));
+  diagnosticsByUri.set(
+    params.uri,
+    lspDiagnosticsToCm(doc, params.diagnostics ?? [], source),
+  );
+  statusListener?.();
+}
+
+// ---------- lifecycle ----------
+
+async function serverFor(path: string): Promise<LspServerInfo | null> {
+  if (serverCache.has(path)) return serverCache.get(path) ?? null;
+  try {
+    const info = await invoke<LspServerInfo | null>("lsp_server_for_path", { path });
+    serverCache.set(path, info ?? null);
+    return info ?? null;
+  } catch {
+    serverCache.set(path, null);
+    return null;
+  }
+}
+
+async function stopSession(): Promise<void> {
+  const session = active;
+  active = null;
+  for (const [id, entry] of pending) {
+    window.clearTimeout(entry.timer);
+    entry.reject(new Error("Language server stopped."));
+    pending.delete(id);
+  }
+  diagnosticsByUri.clear();
+  if (!session) return;
+  if (session.doc) {
+    await notifyServer(session, "textDocument/didClose", {
+      textDocument: { uri: session.doc.uri },
+    }).catch(() => {});
+  }
+  await invoke("lsp_stop", { session: session.id }).catch(() => {});
+}
+
+async function ensureSession(
+  server: LspServerInfo,
+  root: string | null,
+): Promise<ActiveSession | null> {
+  if (active && active.languageId === server.language_id && active.root === root) {
+    return active;
+  }
+  if (starting) {
+    const started = await starting;
+    if (started && started.languageId === server.language_id && started.root === root) {
+      return started;
+    }
+  }
+  await stopSession();
+  starting = startSession(server, root);
+  try {
+    return await starting;
+  } finally {
+    starting = null;
+  }
+}
+
+async function startSession(server: LspServerInfo, root: string | null): Promise<ActiveSession | null> {
+  setStatus("starting", `${server.language_name} language server (${server.command}) starting…`);
+  try {
+    await ensureListening();
+    const id = await invoke<number>("lsp_start", {
+      languageId: server.language_id,
+      root,
+    });
+    const session: ActiveSession = {
+      id,
+      languageId: server.language_id,
+      languageName: server.language_name,
+      root,
+      initialized: false,
+      doc: null,
+      capabilities: { completion: false, hover: false, definition: false, formatting: false },
+    };
+    active = session;
+    const result = (await request(
+      session,
+      "initialize",
+      {
+        processId: null,
+        clientInfo: { name: "Talos Crest", version: "0.1.0" },
+        rootUri: root ? pathToUri(root) : null,
+        workspaceFolders: root ? [{ uri: pathToUri(root), name: root.split(/[\\/]/).pop() ?? root }] : null,
+        capabilities: {
+          workspace: { workspaceFolders: false, configuration: false, applyEdit: false },
+          textDocument: {
+            synchronization: { dynamicRegistration: false, didSave: false, willSave: false },
+            completion: {
+              dynamicRegistration: false,
+              completionItem: {
+                snippetSupport: false,
+                documentationFormat: ["plaintext", "markdown"],
+              },
+            },
+            hover: { dynamicRegistration: false, contentFormat: ["markdown", "plaintext"] },
+            definition: { dynamicRegistration: false, linkSupport: true },
+            formatting: { dynamicRegistration: false },
+            publishDiagnostics: { relatedInformation: false, versionSupport: false },
+          },
+          window: { workDoneProgress: false },
+        },
+        initializationOptions: {},
+      },
+      20000,
+    )) as { capabilities?: Record<string, unknown> } | null;
+
+    const capabilities = result?.capabilities ?? {};
+    session.capabilities = {
+      completion: Boolean(capabilities.completionProvider),
+      hover: Boolean(capabilities.hoverProvider),
+      definition: Boolean(capabilities.definitionProvider),
+      formatting: Boolean(capabilities.documentFormattingProvider),
+    };
+    session.initialized = true;
+    await notifyServer(session, "initialized", {});
+    setStatus(
+      "ready",
+      `${server.language_name} language server (${server.command}) is connected. ` +
+        intelligenceSummary(session.capabilities),
+    );
+    return session;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    setStatus(
+      "error",
+      `${server.language_name} language server could not start: ${message}. Talos local checks remain active.`,
+    );
+    await stopSession();
+    return null;
+  }
+}
+
+function intelligenceSummary(capabilities: ActiveSession["capabilities"]): string {
+  const parts: string[] = [];
+  if (capabilities.completion) parts.push("completion");
+  if (capabilities.hover) parts.push("hover");
+  if (capabilities.definition) parts.push("go to definition");
+  if (capabilities.formatting) parts.push("formatting");
+  if (!parts.length) return "This server did not advertise editor features Talos uses; diagnostics only.";
+  return `Server-provided ${parts.join(", ")} are available, plus diagnostics.`;
+}
+
+/** Re-points language intelligence at the active document. */
+export async function lspActivate(
+  path: string | null,
+  text: string,
+  root: string | null,
+): Promise<void> {
+  if (!path) {
+    const session = active;
+    const document = session?.doc ?? null;
+    if (session && document) {
+      session.doc = null;
+      diagnosticsByUri.delete(document.uri);
+      await notifyServer(session, "textDocument/didClose", {
+        textDocument: { uri: document.uri },
+      }).catch(() => {});
+    }
+    if (!session) {
+      setStatus("idle", "");
+    } else {
+      setStatus(
+        "no-server",
+        "No file is open. Talos local pattern checks remain available for supported languages.",
+      );
+    }
+    statusListener?.();
+    return;
+  }
+
+  const server = await serverFor(path);
+  if (!server) {
+    setStatus(
+      "no-server",
+      "No language server is configured for this file. Talos local pattern checks remain active.",
+    );
+    await stopSession();
+    return;
+  }
+  if (!server.available) {
+    setStatus(
+      "not-installed",
+      `${server.language_name} language server '${server.command}' is not installed on this machine, ` +
+        "so Talos local pattern checks remain the only diagnostics.",
+    );
+    await stopSession();
+    return;
+  }
+
+  const session = await ensureSession(server, root);
+  if (!session) return;
+  await openDocument(session, server, path, text);
+}
+
+async function openDocument(
+  session: ActiveSession,
+  server: LspServerInfo,
+  path: string,
+  text: string,
+): Promise<void> {
+  const uri = pathToUri(path);
+  if (session.doc && session.doc.uri === uri) {
+    if (session.doc.text !== text) {
+      session.doc.version += 1;
+      session.doc.text = text;
+      diagnosticsByUri.delete(uri);
+      await notifyServer(session, "textDocument/didChange", {
+        textDocument: { uri, version: session.doc.version },
+        contentChanges: [{ text }],
+      }).catch(() => {});
+      statusListener?.();
+    }
+    return;
+  }
+  if (session.doc) {
+    const previous = session.doc.uri;
+    session.doc = null;
+    await notifyServer(session, "textDocument/didClose", {
+      textDocument: { uri: previous },
+    }).catch(() => {});
+    diagnosticsByUri.delete(previous);
+  }
+  session.doc = { uri, path, version: 1, text };
+  await notifyServer(session, "textDocument/didOpen", {
+    textDocument: { uri, languageId: server.language_id, version: 1, text },
+  }).catch((error) => {
+    setStatus("error", `Could not open the document in ${server.language_name} language server: ${String(error)}`);
+  });
+}
+
+export function lspIsActive(): boolean {
+  return Boolean(active?.initialized && active.doc);
+}
+
+/** Sends the latest full document text to the active server. */
+export function lspDocumentChanged(text: string): void {
+  const session = active;
+  const document = session?.doc;
+  if (!session?.initialized || !document || document.text === text) return;
+  document.version += 1;
+  document.text = text;
+  // Diagnostics computed against the previous text must not be painted at
+  // stale offsets. They return with the next server notification.
+  diagnosticsByUri.delete(document.uri);
+  statusListener?.();
+  void notifyServer(session, "textDocument/didChange", {
+    textDocument: { uri: document.uri, version: document.version },
+    contentChanges: [{ text }],
+  }).catch(() => {});
+}
+
+export function lspDiagnosticsForActive(): readonly Diagnostic[] {
+  const uri = active?.doc?.uri;
+  return uri ? diagnosticsByUri.get(uri) ?? [] : [];
+}
+
+export async function lspShutdown(): Promise<void> {
+  await stopSession();
+}
+
+// ---------- editor features ----------
+
+export async function lspComplete(context: CompletionContext): Promise<CompletionResult | null> {
+  const session = active;
+  if (!session?.initialized || !session.doc || !session.capabilities.completion) return null;
+  const word = context.matchBefore(/[\w$#@!-]*/);
+  if (!word || (word.from === word.to && !context.explicit)) return null;
+  const doc = context.state.doc;
+  try {
+    const result = await request(
+      session,
+      "textDocument/completion",
+      {
+        textDocument: { uri: session.doc.uri },
+        position: offsetToLspPosition(doc, context.pos),
+        context: { triggerKind: context.explicit ? 1 : 2 },
+      },
+      8000,
+    );
+    if (active !== session) return null;
+    const items = Array.isArray(result)
+      ? (result as LspCompletionItem[])
+      : ((result as { items?: LspCompletionItem[] } | null)?.items ?? []);
+    if (!items.length) return null;
+    return {
+      from: word.from,
+      options: lspCompletionOptions(items),
+      validFor: /^[\w$#@!-]*$/,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function lspHoverExtension(): Extension {
+  return hoverTooltip(
+    async (view, pos) => {
+      const session = active;
+      if (!session?.initialized || !session.doc || !session.capabilities.hover) return null;
+      try {
+        const result = (await request(
+          session,
+          "textDocument/hover",
+          {
+            textDocument: { uri: session.doc.uri },
+            position: offsetToLspPosition(view.state.doc, pos),
+          },
+          5000,
+        )) as { contents?: unknown; range?: LspRange } | null;
+        if (active !== session) return null;
+        const text = lspHoverText(result?.contents);
+        if (!text.trim()) return null;
+        const doc = view.state.doc;
+        const range = result?.range;
+        const from = range ? lspPositionToOffset(doc, range.start) : pos;
+        const end = range ? lspPositionToOffset(doc, range.end) : pos;
+        return {
+          pos: from,
+          end: end > from ? end : undefined,
+          create: () => {
+            const dom = document.createElement("div");
+            dom.className = "cm-tooltip-lsp";
+            renderHover(dom, text);
+            return { dom };
+          },
+        };
+      } catch {
+        return null;
+      }
+    },
+    { hoverTime: 350 },
+  );
+}
+
+function renderHover(dom: HTMLElement, text: string): void {
+  for (const block of text.split(/```/)) {
+    const value = block.trim();
+    if (!value) continue;
+    const pieces = value.split("\n");
+    const fence = pieces[0];
+    if (pieces.length > 1 && /^[a-zA-Z0-9_+-]*$/.test(fence)) {
+      const pre = document.createElement("pre");
+      pre.textContent = pieces.slice(1).join("\n");
+      dom.appendChild(pre);
+      continue;
+    }
+    const paragraph = document.createElement("p");
+    const parts = value.split(/(`[^`]+`)/g);
+    for (const part of parts) {
+      if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+        const code = document.createElement("code");
+        code.textContent = part.slice(1, -1);
+        paragraph.appendChild(code);
+      } else if (part) {
+        paragraph.appendChild(document.createTextNode(part));
+      }
+    }
+    dom.appendChild(paragraph);
+  }
+}
+
+export async function lspGoToDefinition(view: EditorView): Promise<boolean> {
+  const session = active;
+  if (!session?.initialized || !session.doc || !session.capabilities.definition) {
+    notify("No language server definition provider is active for this file.");
+    return false;
+  }
+  try {
+    const result = await request(session, "textDocument/definition", {
+      textDocument: { uri: session.doc.uri },
+      position: offsetToLspPosition(view.state.doc, view.state.selection.main.head),
+    });
+    if (active !== session) return false;
+    const target = firstLocation(result);
+    if (!target) {
+      notify("The language server did not find a definition at the cursor.");
+      return false;
+    }
+    const path = uriToPath(target.uri);
+    if (!path) {
+      notify("The language server returned a definition outside the local filesystem.");
+      return false;
+    }
+    await definitionHandler?.(path, target.range.start);
+    return true;
+  } catch (error) {
+    notify(`Go to definition failed: ${error instanceof Error ? error.message : String(error)}`);
+    return false;
+  }
+}
+
+function firstLocation(result: unknown): { uri: string; range: LspRange } | null {
+  const candidates = Array.isArray(result) ? result : result ? [result] : [];
+  for (const candidate of candidates) {
+    const value = candidate as {
+      uri?: unknown;
+      range?: LspRange;
+      targetUri?: unknown;
+      targetSelectionRange?: LspRange;
+      targetRange?: LspRange;
+    };
+    if (typeof value.uri === "string" && value.range) {
+      return { uri: value.uri, range: value.range };
+    }
+    if (typeof value.targetUri === "string") {
+      return {
+        uri: value.targetUri,
+        range: value.targetSelectionRange ?? value.targetRange ?? { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+      };
+    }
+  }
+  return null;
+}
+
+export async function lspFormatDocument(view: EditorView): Promise<boolean> {
+  const session = active;
+  if (!session?.initialized || !session.doc || !session.capabilities.formatting) {
+    notify("No language server formatting provider is active for this file.");
+    return false;
+  }
+  try {
+    const result = await request(session, "textDocument/formatting", {
+      textDocument: { uri: session.doc.uri },
+      options: { tabSize: 4, insertSpaces: true },
+    });
+    if (active !== session) return false;
+    const edits = Array.isArray(result)
+      ? (result as { range: LspRange; newText: string }[])
+      : [];
+    if (!edits.length) {
+      notify("The language server made no formatting changes.");
+      return false;
+    }
+    const doc = view.state.doc;
+    const changes = edits
+      .map((edit) => ({
+        from: lspPositionToOffset(doc, edit.range.start),
+        to: lspPositionToOffset(doc, edit.range.end),
+        insert: edit.newText,
+      }))
+      .sort((left, right) => right.from - left.from);
+    view.dispatch({ changes });
+    return true;
+  } catch (error) {
+    notify(`Format document failed: ${error instanceof Error ? error.message : String(error)}`);
+    return false;
+  }
+}

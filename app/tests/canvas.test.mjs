@@ -227,6 +227,20 @@ test("downsampling preserves the aspect ratio of panoramas", () => {
   assert.deepEqual(fitWithin(4_000, 3_000), { width: 4_000, height: 3_000 });
 });
 
+test("extreme aspect ratios still respect the pixel budget", () => {
+  // One axis clamps to 1 before the shared scale fits, which used to leave the
+  // image over budget (1,000,000×1 stayed at 800,000 pixels for a 640,000 cap).
+  const wide = fitWithin(1_000_000, 1, 640_000);
+  assert.ok(wide.width * wide.height <= 640_000, `${wide.width}×${wide.height} exceeds the budget`);
+  assert.equal(wide.height, 1);
+  const tall = fitWithin(1, 1_000_000, 640_000);
+  assert.ok(tall.width * tall.height <= 640_000);
+  assert.equal(tall.width, 1);
+  // A normal panorama is unaffected.
+  const panorama = fitWithin(50_000, 100, 640_000);
+  assert.ok(panorama.width * panorama.height <= 640_000);
+});
+
 test("document sizes are bounded before a resize allocates memory", () => {
   assert.equal(isValidDocumentSize({ width: 512, height: 512 }), true);
   assert.equal(isValidDocumentSize({ width: 20_001, height: 10 }), false);
@@ -409,6 +423,15 @@ test("locked resizing syncs the other dimension and reports no-op sizes", () => 
   assert.match(ui, /input\("canvas-width"\)\.addEventListener\("input", \(\) => syncLockedAspect\("width"\)\)/);
   assert.match(ui, /input\("canvas-height"\)\.addEventListener\("input", \(\) => syncLockedAspect\("height"\)\)/);
   assert.match(ui, /Canvas already has these dimensions\./);
+});
+
+test("full canvas repaints survive region updates in the same frame", () => {
+  const ui = readFileSync(resolve(appDir, "src/canvas/canvas-ui.ts"), "utf8");
+  // null used to mean both "nothing queued" and "repaint everything", so a
+  // region request arriving after a full request silently shrank the repaint.
+  assert.match(ui, /let pendingFull = false;/);
+  assert.match(ui, /if \(!pendingFull\) pendingDirty = unionRect\(pendingDirty, clampRect\(region, width, height\)\)/);
+  assert.match(ui, /composite\(full \? undefined : dirty \?\? undefined\)/);
 });
 
 test("brush strokes blend once so overlapping segments do not accumulate alpha", () => {

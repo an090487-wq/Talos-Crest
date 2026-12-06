@@ -9,6 +9,7 @@ import {
   unitsByGroup,
 } from "./expression";
 import type { CalcMode, IntegerBase } from "./expression";
+import { calcButtonVisible } from "./keypad";
 import { getWindowValue, setWindowValue } from "../window-state";
 
 export interface CalcUiOptions {
@@ -52,7 +53,10 @@ let options: CalcUiOptions = {};
 let initialized = false;
 let state = loadState();
 let lastResult: number | bigint | null = null;
+// -1 means "not browsing history"; 0 is the newest entry and higher indexes are
+// older. historyDraft preserves whatever the user had typed before browsing.
 let historyCursor = -1;
+let historyDraft = "";
 
 function loadState(): CalcState {
   try {
@@ -147,12 +151,15 @@ function renderMode(): void {
   }
   $("calc-dialog").querySelector(".calc-programmer")?.classList.toggle("calc-hidden", state.mode !== "programmer");
   $("calc-dialog").querySelector(".calc-scientific-options")?.classList.toggle("calc-hidden", state.mode !== "scientific");
-  for (const button of document.querySelectorAll<HTMLElement>("[data-calc-group]")) {
-    const group = button.dataset.calcGroup;
-    const isHex = /^[0-9A-F]$/.test(button.textContent?.trim() ?? "") && /^[A-F]$/.test(button.textContent?.trim() ?? "");
-    const visible = group === "functions" || group === "scientific"
-      ? state.mode === "scientific"
-      : state.mode === "programmer" && (!isHex || state.base === 16);
+  // Every keypad button is considered, not just grouped ones: the basic
+  // digits/operators/equals buttons are ungrouped and must stay visible.
+  for (const button of $("calc-dialog").querySelectorAll<HTMLButtonElement>(".calc-keypad button")) {
+    const visible = calcButtonVisible(
+      button.dataset.calcGroup,
+      button.textContent ?? "",
+      state.mode,
+      state.base,
+    );
     button.classList.toggle("calc-hidden", !visible);
   }
   ($("calc-bit-width") as HTMLSelectElement).value = String(state.bitWidth);
@@ -188,10 +195,13 @@ function renderMemory(): void {
 }
 
 function remember(expression: string, result: string): void {
+  // Evaluating always returns the user to the live input, so browsing state is
+  // discarded even when the entry is a duplicate of the newest one.
+  historyCursor = -1;
+  historyDraft = "";
   if (state.history[0]?.expression === expression && state.history[0]?.result === result) return;
   state.history.unshift({ expression, result });
   state.history = state.history.slice(0, HISTORY_LIMIT);
-  historyCursor = -1;
   renderHistory();
   saveState();
 }
@@ -242,13 +252,27 @@ function insertHexDigit(digit: string): void {
   input.focus();
 }
 
-function recallHistory(direction: -1 | 1): void {
+function recallHistory(older: boolean): void {
   if (!state.history.length) return;
-  // Arrow-down from the newest entry should not duplicate it.
-  if (direction === 1 && historyCursor === -1) return;
-  historyCursor = Math.max(0, Math.min(state.history.length - 1, historyCursor + direction));
+  // Starting a browse from the live input keeps whatever the user typed so
+  // ArrowDown can restore it instead of clearing the field.
+  if (historyCursor === -1) {
+    if (!older) return;
+    historyDraft = expressionInput().value;
+  }
+  const next = older ? historyCursor + 1 : historyCursor - 1;
+  if (next < 0) {
+    historyCursor = -1;
+    expressionInput().value = historyDraft;
+    historyDraft = "";
+    setStatus("History closed. Back to your draft.");
+    expressionInput().focus();
+    return;
+  }
+  historyCursor = Math.min(state.history.length - 1, next);
   expressionInput().value = state.history[historyCursor].expression;
   setStatus(`History ${historyCursor + 1} of ${state.history.length}`);
+  expressionInput().focus();
 }
 
 function populateUnits(): void {
@@ -346,6 +370,7 @@ function initialize(): void {
     button.addEventListener("click", () => {
       state.mode = button.dataset.calcMode === "programmer" ? "programmer" : "scientific";
       historyCursor = -1;
+      historyDraft = "";
       renderMode();
       saveState();
       expressionInput().focus();
@@ -359,10 +384,10 @@ function initialize(): void {
       evaluateAndRender();
     } else if (event.altKey && event.key === "ArrowUp") {
       event.preventDefault();
-      recallHistory(-1);
+      recallHistory(true);
     } else if (event.altKey && event.key === "ArrowDown") {
       event.preventDefault();
-      recallHistory(1);
+      recallHistory(false);
     }
   });
 
@@ -445,13 +470,22 @@ function memoryAdd(sign: 1 | -1): void {
     return;
   }
   try {
-    const current = state.memory === null ? 0n : BigInt(state.memory);
-    const next = typeof lastResult === "bigint" ? lastResult : BigInt(lastResult);
-    state.memory = (current + next * BigInt(sign)).toString();
+    if (state.mode === "scientific") {
+      const current = state.memory === null ? 0 : Number(state.memory);
+      const next = typeof lastResult === "bigint" ? Number(lastResult) : lastResult;
+      if (!Number.isFinite(current) || !Number.isFinite(next)) throw new Error("non-finite memory value");
+      state.memory = String(current + sign * next);
+    } else {
+      const current = state.memory === null ? 0n : BigInt(state.memory);
+      const next = typeof lastResult === "bigint" ? lastResult : BigInt(lastResult);
+      state.memory = (current + next * BigInt(sign)).toString();
+    }
     renderMemory();
     saveState();
   } catch {
-    setStatus("Memory operations require whole-number results.", "error");
+    setStatus(state.mode === "programmer"
+      ? "Memory operations require whole-number results."
+      : "Memory operations require finite numbers.", "error");
   }
 }
 
@@ -469,6 +503,7 @@ export function openCalc(initialExpression?: string, nextOptions: CalcUiOptions 
     expressionInput().classList.remove("calc-invalid");
     lastResult = null;
     historyCursor = -1;
+    historyDraft = "";
     renderResult();
     setStatus("Enter an expression, then press Enter or =.");
   }

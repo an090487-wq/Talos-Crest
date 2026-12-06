@@ -16,6 +16,14 @@ const calcModule = { exports: {} };
 new Function("module", "exports", compiled)(calcModule, calcModule.exports);
 const { availableUnits, convertUnit, evaluate, formatValue, unitGroups } = calcModule.exports;
 
+const keypadSource = await readFile(resolve(appDir, "src/calc/keypad.ts"), "utf8");
+const keypadCompiled = ts.transpileModule(keypadSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText;
+const keypadModule = { exports: {} };
+new Function("module", "exports", keypadCompiled)(keypadModule, keypadModule.exports);
+const { calcButtonVisible } = keypadModule.exports;
+
 function scientific(expression) {
   return evaluate(expression, "scientific");
 }
@@ -150,12 +158,46 @@ test("expression-safe programmer formatting stays re-evaluable", () => {
 test("Calc UI avoids stale state and invalid programmer controls", async () => {
   const ui = await readFile(resolve(appDir, "src/calc/calc-ui.ts"), "utf8");
   const markup = await readFile(resolve(appDir, "index.html"), "utf8");
-  assert.match(ui, /group === "functions" \|\| group === "scientific"/);
+  assert.match(ui, /calcButtonVisible/);
   assert.match(ui, /state\.fromUnit !== previousFrom \|\| state\.toUnit !== previousTo/);
   assert.match(ui, /if \(!raw\) \{/);
   assert.match(ui, /formatValue\(lastResult, state\.mode, calcOptions\(\), true\)/);
   assert.match(ui, /expressionInput\(\)\.classList\.remove\("calc-invalid"\)/);
   assert.match(markup, /data-calc-group="scientific" data-calc-insert="\^"/);
+});
+
+test("Calc keypad keeps basic controls visible and gates mode-specific keys", () => {
+  // Ungrouped controls are the basic keypad and must work in every mode. This
+  // regressed once: Scientific mode hid digits, operators, =, C, and backspace.
+  assert.equal(calcButtonVisible(undefined, "7", "scientific", 10), true);
+  assert.equal(calcButtonVisible(undefined, "+", "scientific", 10), true);
+  assert.equal(calcButtonVisible(undefined, "=", "programmer", 16), true);
+  assert.equal(calcButtonVisible(undefined, "C", "scientific", 10), true);
+
+  // Scientific-only controls.
+  assert.equal(calcButtonVisible("functions", "sin", "scientific", 10), true);
+  assert.equal(calcButtonVisible("functions", "sin", "programmer", 10), false);
+  assert.equal(calcButtonVisible("scientific", "^", "scientific", 10), true);
+  assert.equal(calcButtonVisible("scientific", "^", "programmer", 10), false);
+
+  // Bitwise operators are programmer-only; A–F only makes sense in base 16.
+  assert.equal(calcButtonVisible("bitwise", "&", "programmer", 10), true);
+  assert.equal(calcButtonVisible("bitwise", "&", "scientific", 10), false);
+  assert.equal(calcButtonVisible("bitwise", "A", "programmer", 16), true);
+  assert.equal(calcButtonVisible("bitwise", "A", "programmer", 10), false);
+});
+
+test("Calc history browses newer and older entries instead of getting stuck", () => {
+  assert.match(uiSource, /older \? historyCursor \+ 1 : historyCursor - 1/);
+  assert.match(uiSource, /historyDraft/);
+  assert.doesNotMatch(uiSource, /direction === 1 && historyCursor === -1/);
+});
+
+test("huge factorial and permutation inputs fail fast", () => {
+  assert.equal(scientific("fact(5)").formatted, "120");
+  assert.equal(scientific("perm(5, 2)").formatted, "20");
+  assert.throws(() => scientific("fact(1000000000)"), /invalid result/);
+  assert.throws(() => scientific("perm(1000000000, 1000000000)"), /invalid result/);
 });
 
 test("Calc UI exposes angle mode and base-aware hex entry", () => {
@@ -165,5 +207,5 @@ test("Calc UI exposes angle mode and base-aware hex entry", () => {
   assert.match(uiSource, /calc-angle-unit/);
   assert.match(uiSource, /function insertHexDigit\(/);
   assert.match(uiSource, /openHexLiteral/);
-  assert.match(uiSource, /direction === 1 && historyCursor === -1/);
+  assert.match(uiSource, /older \? historyCursor \+ 1 : historyCursor - 1/);
 });

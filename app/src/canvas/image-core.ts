@@ -138,9 +138,16 @@ export function fitWithin(width: number, height: number, maxPixels = DEFAULT_MAX
   // Scale both axes by the same factor. Fitting each axis into a sqrt() box
   // destroys the aspect ratio of panoramas and tall images.
   const scale = Math.sqrt(maxPixels / (width * height));
-  let fittedWidth = Math.max(1, Math.floor(width * scale));
-  let fittedHeight = Math.max(1, Math.floor(height * scale));
-  // Rounding can overshoot the budget by a few pixels; step down deterministically.
+  let fittedWidth = Math.max(1, Math.min(width, Math.floor(width * scale)));
+  let fittedHeight = Math.max(1, Math.min(height, Math.floor(height * scale)));
+  if (fittedWidth * fittedHeight > maxPixels) {
+    // Extreme aspect ratios clamp one axis to 1, so proportional scaling alone
+    // cannot fit the budget. Cap the other axis directly; otherwise a
+    // 1,000,000×1 panorama would slip through at 800,000 pixels.
+    if (fittedHeight === 1) fittedWidth = Math.max(1, Math.min(fittedWidth, Math.floor(maxPixels)));
+    else if (fittedWidth === 1) fittedHeight = Math.max(1, Math.min(fittedHeight, Math.floor(maxPixels)));
+  }
+  // Rounding can still overshoot the budget by a few pixels; step down deterministically.
   while (fittedWidth > 1 && fittedHeight > 1 && fittedWidth * fittedHeight > maxPixels) {
     if (fittedWidth / width > fittedHeight / height) fittedWidth -= 1;
     else fittedHeight -= 1;

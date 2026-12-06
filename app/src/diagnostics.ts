@@ -12,11 +12,14 @@ export function setDiagnosticsLanguage(name: string) {
   languageName = name;
 }
 
-export function diagnosticsAvailability(name = languageName): string {
+export function diagnosticsAvailability(name = languageName, intelligence = ""): string {
   const label = name || "Plain text";
   const engine = errorEngineAvailability(label);
   if (name === "JSON") {
-    return `Talos JSON parser diagnostics are active. ${engine}`;
+    return `Talos JSON parser diagnostics are active. ${intelligence || engine}`;
+  }
+  if (intelligence) {
+    return `Talos local pattern checks are active. ${intelligence}`;
   }
   return `${engine} No compiler or language-server diagnostics are configured; these are local pattern checks, not semantic analysis.`;
 }
@@ -114,10 +117,20 @@ export function scanDiagnostics(
     .slice(0, budget);
 }
 
-export function basicLinter(onResult: Listener) {
+export type ExtraDiagnostics = (state: EditorState) => readonly Diagnostic[];
+
+export function basicLinter(onResult: Listener, extra?: ExtraDiagnostics) {
   return linter(
     (view) => {
-      const diags = scanDiagnostics(view.state);
+      const local = scanDiagnostics(view.state);
+      const merged = extra
+        ? [...local, ...extra(view.state)].sort(
+            (left, right) => left.from - right.from || left.to - right.to,
+          )
+        : local;
+      // A language server can return a large batch; keep the shared
+      // severity meter and Problems list bounded like the local checks.
+      const diags = merged.slice(0, MAX_DIAGNOSTICS * 2);
       onResult(diags, view.state.doc);
       return diags;
     },

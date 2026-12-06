@@ -69,6 +69,21 @@ import { listen } from "@tauri-apps/api/event";
 import { getAllWebviewWindows } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { basicLinter, diagnosticsAvailability, setDiagnosticsLanguage } from "./diagnostics";
+import {
+  lspActivate,
+  lspComplete,
+  lspDiagnosticsForActive,
+  lspDocumentChanged,
+  lspFormatDocument,
+  lspGoToDefinition,
+  lspHoverExtension,
+  lspIsActive,
+  lspStatusText,
+  setLspDefinitionHandler,
+  setLspNotifier,
+  setLspStatusListener,
+  type LspPosition,
+} from "./lsp";
 import { openBinaryUi } from "./binary-preview";
 import { openErrorRulesDialog } from "./error-rules-ui";
 import { measure, LABEL, FUN } from "./meter";
@@ -471,10 +486,12 @@ const SHORTCUTS: Shortcut[] = [
   },
   { id: "edit.comment", label: "Toggle line comment", keys: "Mod+/", group: "Edit", scope: "editor", run: () => void toggleComment(view) },
   { id: "edit.complete", label: "Show completion", keys: "Ctrl+Space", group: "Edit", scope: "editor", run: () => void startCompletion(view) },
+  { id: "edit.format", label: "Format document", keys: "Shift+Alt+F", group: "Edit", scope: "editor", run: () => void guard(formatCurrentDocument) },
 
   { id: "navigate.quick-open", label: "Quick Open", keys: "Mod+P", group: "Navigate", run: () => openQuickOpen() },
   { id: "navigate.goto-line", label: "Go to line", keys: "Mod+G", group: "Navigate", scope: "editor", run: () => openGotoLine() },
   { id: "navigate.goto-symbol", label: "Go to symbol", keys: "Mod+Shift+O", group: "Navigate", run: () => openGotoSymbol() },
+  { id: "navigate.definition", label: "Go to definition", keys: "F12", group: "Navigate", scope: "editor", run: () => void goToDefinitionAtCursor() },
 
   { id: "view.command-palette", label: "Command palette", keys: "Mod+K", group: "View", run: () => openCommandPalette() },
   { id: "view.terminal", label: "Focus integrated terminal", keys: "Mod+`", group: "View", run: () => openTerminalUi() },
@@ -891,7 +908,7 @@ function renderProblems(rows = problemRows) {
   if (rows.length === 0) {
     const p = document.createElement("div");
     p.className = "empty";
-    p.textContent = diagnosticsAvailability(currentLanguageName);
+    p.textContent = diagnosticsAvailability(currentLanguageName, lspStatusText());
     box.appendChild(p);
     return;
   }
@@ -1936,7 +1953,10 @@ function activateEditorTab(tab: EditorTab | undefined) {
   if (tab.path) setWindowValue("talos.open-file", tab.path);
   // Linting can parse the whole document; let the tab finish painting first.
   whenIdle(() => {
-    if (activeTab === tab) forceLinting(view);
+    if (activeTab === tab) {
+      forceLinting(view);
+      void syncLanguageIntelligence(tab.path);
+    }
   }, 350);
   scheduleOutline();
   scheduleHtmlPreviewRefresh();
@@ -1964,6 +1984,7 @@ function showNewUntitledTab(name: string | null = null, contents = "") {
   tabRegistry.open(tab);
   activateEditorTab(tab);
   void setLanguage(name ?? "");
+  void syncLanguageIntelligence(null);
   renderDocumentTabs();
 }
 
@@ -2052,7 +2073,12 @@ async function setLanguage(fileName: string) {
   }).state;
   target.languageName = desc ? desc.name : "";
   if (target === activeTab) {
+    // setState() rebuilds the editor view and drops its scroll offset. Saving a
+    // file re-runs this function to load its language, so without preserving
+    // the offset every save would jump the reader back to line 1.
+    const scrollTop = view.scrollDOM.scrollTop;
     view.setState(target.state);
+    view.scrollDOM.scrollTop = scrollTop;
     currentLanguageName = target.languageName;
     setDiagnosticsLanguage(currentLanguageName);
     updateActiveFileStatus();
@@ -2060,6 +2086,7 @@ async function setLanguage(fileName: string) {
       if (activeTab === target) forceLinting(view);
     }, 350);
     scheduleOutline();
+    void syncLanguageIntelligence(target.path);
   }
 }
 
@@ -2208,6 +2235,9 @@ async function saveFile(forceDialog = false) {
     );
     if (result.status === "saved") {
       currentPath = path;
+      // The breadcrumb prefers breadcrumbPath over currentPath, so a Save As
+      // must move it too or the header keeps pointing at the old file.
+      breadcrumbPath = path;
       if (activeTab) {
         activeTab.path = path;
         activeTab.suggestedName = null;
@@ -2666,6 +2696,69 @@ async function handleWindowCloseRequest(event: { preventDefault: () => void }) {
 }
 
 // ---------- Editor ----------
+let lspChangeTimer = 0;
+
+function scheduleLspSync() {
+  if (lspChangeTimer) window.clearTimeout(lspChangeTimer);
+  lspChangeTimer = window.setTimeout(() => {
+    lspChangeTimer = 0;
+    if (!activeTab?.path) return;
+    lspDocumentChanged(view.state.doc.toString());
+  }, 250);
+}
+
+async function syncLanguageIntelligence(path: string | null): Promise<void> {
+  const target = activeTab;
+  const root = getWindowValue("talos.workspace-root");
+  const text = view.state.doc.toString();
+  try {
+    await lspActivate(path, text, root);
+  } catch (error) {
+    // Missing/unavailable servers are normal; local diagnostics remain active.
+    console.warn("Language intelligence unavailable:", error);
+  }
+  if (activeTab !== target) return;
+  refreshDiagnosticsAvailability();
+  forceLinting(view);
+}
+
+function refreshDiagnosticsAvailability(): void {
+  // The Problems panel owns the empty-state explanation; keep it honest when
+  // server availability changes without changing the active document.
+  if (!$("panel").classList.contains("hidden") && !$("problems").classList.contains("hidden")) {
+    renderProblems(problemRows);
+  }
+}
+
+function lspDiagnosticsExtra(): readonly Diagnostic[] {
+  return lspDiagnosticsForActive();
+}
+
+async function openDefinitionAt(path: string, position: LspPosition): Promise<void> {
+  await openAny(path);
+  const lineNumber = Math.max(1, position.line + 1);
+  const line = view.state.doc.line(Math.min(lineNumber, view.state.doc.lines));
+  const anchor = Math.min(line.from + Math.max(0, position.character), line.to);
+  view.dispatch({ selection: { anchor }, scrollIntoView: true, effects: EditorView.scrollIntoView(anchor, { y: "center" }) });
+  view.focus();
+}
+
+async function formatCurrentDocument(): Promise<void> {
+  if (!lspIsActive()) {
+    say("Formatting is available only when a language server advertises it for this file.");
+    return;
+  }
+  const applied = await lspFormatDocument(view);
+  if (applied) {
+    scheduleLspSync();
+    say("Document formatted by language server.");
+  }
+}
+
+async function goToDefinitionAtCursor(): Promise<void> {
+  await lspGoToDefinition(view);
+}
+
 // Snippet packs are installed from the extension market. They are offered on
 // demand with Ctrl+Space so typing never pays for completion queries.
 function snippetCompletionSource(context: CompletionContext): CompletionResult | null {
@@ -2694,6 +2787,12 @@ function snippetCompletionSource(context: CompletionContext): CompletionResult |
   return { from: word.from, options, validFor: /^[\w!#$@-]*$/ };
 }
 
+async function editorCompletionSource(context: CompletionContext): Promise<CompletionResult | null> {
+  const server = await lspComplete(context);
+  if (server) return server;
+  return snippetCompletionSource(context);
+}
+
 // A trimmed copy of CodeMirror's basicSetup with typing-oriented tuning.
 // Language packages ship completion sources that otherwise run a query for
 // every word typed; completion stays available on demand with Ctrl+Space.
@@ -2712,8 +2811,8 @@ const editorSetup = [
   closeBrackets(),
   autocompletion({
     activateOnTyping: false,
-    override: [snippetCompletionSource],
-    maxRenderedOptions: 50,
+    override: [editorCompletionSource],
+    maxRenderedOptions: 80,
   }),
   rectangularSelection(),
   crosshairCursor(),
@@ -2747,7 +2846,8 @@ function createEditorState(doc: string, previous?: EditorState): EditorState {
       themeCompartment.of(previous ? themeCompartment.get(previous) ?? oneDark : oneDark),
       wrapCompartment.of(wordWrap ? EditorView.lineWrapping : []),
       lintGutter(),
-      basicLinter(onDiagnostics),
+      basicLinter(onDiagnostics, lspDiagnosticsExtra),
+      lspHoverExtension(),
       langCompartment.of(previous ? langCompartment.get(previous) ?? [] : []),
       EditorView.updateListener.of((u) => {
         if (activeTab) activeTab.state = u.state;
@@ -2763,6 +2863,7 @@ function createEditorState(doc: string, previous?: EditorState): EditorState {
           }
           scheduleOutline();
           scheduleHtmlPreviewRefresh();
+          scheduleLspSync();
         }
         if (u.docChanged || u.selectionSet) {
           scheduleEditorSessionSave();
@@ -2841,6 +2942,12 @@ view = new EditorView({
     "Welcome to Talos\n\nOpen a file with Ctrl+O, save with Ctrl+S, run with F5.\n"
   ),
   parent: $("editor"),
+});
+setLspDefinitionHandler(openDefinitionAt);
+setLspNotifier((message) => say(message));
+setLspStatusListener(() => {
+  refreshDiagnosticsAvailability();
+  if (view) forceLinting(view);
 });
 savedDoc = view.state.doc;
 activeTab = {

@@ -37,6 +37,21 @@ const MAX_TOKENS = 256;
 const MAX_DEPTH = 64;
 const VALID_BIT_WIDTHS = [8, 16, 32, 64] as const;
 
+/**
+ * Computes n! with an early exit once the result exceeds the floating-point
+ * range. Without the break, `fact(1000000000)` would spin for a billion
+ * iterations on the UI thread before the caller could reject Infinity.
+ */
+function factorialOf(n: number): number {
+  if (!Number.isInteger(n) || n < 0) throw new Error("Factorial requires a non-negative integer");
+  let result = 1;
+  for (let i = 2; i <= n; i++) {
+    result *= i;
+    if (!Number.isFinite(result)) return result;
+  }
+  return result;
+}
+
 const SCIENTIFIC_FUNCTIONS: Record<string, (...args: number[]) => number> = {
   sin: Math.sin,
   cos: Math.cos,
@@ -64,28 +79,21 @@ const SCIENTIFIC_FUNCTIONS: Record<string, (...args: number[]) => number> = {
   trunc: Math.trunc,
   sign: Math.sign,
   hypot: Math.hypot,
-  fact: (n: number) => {
-    if (!Number.isInteger(n) || n < 0) throw new Error("Factorial requires a non-negative integer");
-    let r = 1;
-    for (let i = 2; i <= n; i++) r *= i;
-    return r;
-  },
-  factorial: (n: number) => {
-    if (!Number.isInteger(n) || n < 0) throw new Error("Factorial requires a non-negative integer");
-    let r = 1;
-    for (let i = 2; i <= n; i++) r *= i;
-    return r;
-  },
+  fact: factorialOf,
+  factorial: factorialOf,
   comb: (n: number, r: number) => {
     if (!Number.isInteger(n) || !Number.isInteger(r) || n < 0 || r < 0 || r > n) throw new Error("Invalid combination parameters");
-    const fact = (x: number) => { let f = 1; for (let i = 2; i <= x; i++) f *= i; return f; };
-    return fact(n) / (fact(r) * fact(n - r));
+    return factorialOf(n) / (factorialOf(r) * factorialOf(n - r));
   },
   perm: (n: number, r: number) => {
     if (!Number.isInteger(n) || !Number.isInteger(r) || n < 0 || r < 0 || r > n) throw new Error("Invalid permutation parameters");
-    let r2 = 1;
-    for (let i = n - r + 1; i <= n; i++) r2 *= i;
-    return r2;
+    let result = 1;
+    for (let i = n - r + 1; i <= n; i++) {
+      result *= i;
+      // Large inputs leave the double range long before the loop ends.
+      if (!Number.isFinite(result)) break;
+    }
+    return result;
   },
 };
 

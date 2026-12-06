@@ -213,6 +213,9 @@ test("the breadcrumb follows the active document, including non-editor views", (
   assert.match(main, /breadcrumbPath \?\? currentPath \?\? suggestedName/);
   assert.match(main, /async function openAny\(path: string\) \{[\s\S]{0,160}breadcrumbPath = path;/);
   assert.match(main, /breadcrumbPath = picked;[\s\S]{0,80}updateBreadcrumbs\(\);[\s\S]{0,160}await openPdf/);
+  // Save As must move the breadcrumb with the document, not leave it on the
+  // previous path.
+  assert.match(main, /currentPath = path;\s*\n\s*\/\/ The breadcrumb prefers[\s\S]{0,300}breadcrumbPath = path;/);
 });
 
 test("Live Studio keeps preview execution sandboxed and adds isolated controls", () => {
@@ -240,6 +243,14 @@ test("file-open failures surface globally and optional language failures never b
   assert.match(architecture, /CustomEvent\("talos:open-error"/);
   assert.match(main, /talos:open-error/);
   assert.match(main, /as plain text/);
+});
+
+test("loading a language after save keeps the editor scroll position", () => {
+  // saveFile() re-runs setLanguage(); setState() rebuilds the view and resets
+  // its scroll offset, which used to jump readers back to line 1 on save.
+  const setLanguage = main.slice(main.indexOf("async function setLanguage("), main.indexOf("async function loadPath("));
+  assert.match(setLanguage, /const scrollTop = view\.scrollDOM\.scrollTop;/);
+  assert.match(setLanguage, /view\.setState\(target\.state\);\s*\n\s*view\.scrollDOM\.scrollTop = scrollTop;/);
 });
 
 test("desktop runs expose a live stdin channel for interactive input", () => {

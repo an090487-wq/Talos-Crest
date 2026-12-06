@@ -21,6 +21,7 @@ mod embedded_assets {
 }
 mod github;
 mod insights;
+mod lsp;
 mod terminal;
 mod workspace;
 
@@ -3949,7 +3950,7 @@ fn valid_python_module_name(name: &str) -> bool {
 
 /// Looks up a validated name in PATH without a shell, without executing the
 /// candidate, and without changing PATH.
-fn find_on_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_on_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|directory| directory.join(name))
@@ -4412,7 +4413,10 @@ async fn run_file(app: tauri::AppHandle, path: String) -> Result<RunResult, Stri
     run_file_impl(resources.as_deref(), path).await
 }
 
-fn resolve_language_for_path(resource_dir: Option<&Path>, path: &Path) -> Result<Language, String> {
+pub(crate) fn resolve_language_for_path(
+    resource_dir: Option<&Path>,
+    path: &Path,
+) -> Result<Language, String> {
     let mut found = None;
     for d in languages_dirs(resource_dir).iter() {
         if let Some(reg) = cached_language_registry(d)
@@ -4439,7 +4443,7 @@ fn resolve_language_for_path(resource_dir: Option<&Path>, path: &Path) -> Result
     })
 }
 
-fn resolve_language_for_source(
+pub(crate) fn resolve_language_for_source(
     resource_dir: Option<&Path>,
     language_id: Option<&str>,
     file_name: Option<&str>,
@@ -5753,7 +5757,11 @@ pub fn run() {
             terminal::platform::terminal_open,
             terminal::platform::terminal_write,
             terminal::platform::terminal_resize,
-            terminal::platform::terminal_close
+            terminal::platform::terminal_close,
+            lsp::lsp_server_for_path,
+            lsp::lsp_start,
+            lsp::lsp_send,
+            lsp::lsp_stop
         ])
         .on_window_event(|_window, event| {
             if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {

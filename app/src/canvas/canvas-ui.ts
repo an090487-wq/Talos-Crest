@@ -111,7 +111,11 @@ let pendingHistoryLabel: string | null = null;
 let calloutNumber = 1;
 let measurement: { from: Point; to: Point } | null = null;
 let compositing = false;
+// A full repaint cannot be represented by pendingDirty alone: null also means
+// "nothing queued yet", so a later region update would silently downgrade a
+// full repaint to that region. pendingFull records the full repaint explicitly.
 let pendingDirty: Rect | null = null;
+let pendingFull = false;
 let nextLayerId = 1;
 let worker: Worker | null = null;
 let history: BoundedHistory<Snapshot> | null = null;
@@ -351,14 +355,22 @@ function composite(region?: Rect): void {
 }
 
 function scheduleComposite(region?: Rect): void {
-  pendingDirty = region ? unionRect(pendingDirty, clampRect(region, width, height)) : null;
+  if (region) {
+    // A pending full repaint already covers this region.
+    if (!pendingFull) pendingDirty = unionRect(pendingDirty, clampRect(region, width, height));
+  } else {
+    pendingFull = true;
+    pendingDirty = null;
+  }
   if (compositing) return;
   compositing = true;
   requestAnimationFrame(() => {
     compositing = false;
+    const full = pendingFull;
     const dirty = pendingDirty;
+    pendingFull = false;
     pendingDirty = null;
-    composite(dirty ?? undefined);
+    composite(full ? undefined : dirty ?? undefined);
   });
 }
 
