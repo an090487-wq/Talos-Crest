@@ -41,6 +41,7 @@ const mods = await loadTsModules([
   ["src/sentinel/adapters/npmAudit.ts", "adapters/npmAudit.js"],
   ["src/sentinel/adapters/cargoAudit.ts", "adapters/cargoAudit.js"],
   ["src/sentinel/adapters/gitleaks.ts", "adapters/gitleaks.js"],
+  ["src/sentinel/report.ts", "report.js"],
 ]);
 
 const mask = mods["rules/mask.js"];
@@ -51,6 +52,7 @@ const score = mods["score.js"];
 const npmAudit = mods["adapters/npmAudit.js"];
 const cargoAudit = mods["adapters/cargoAudit.js"];
 const gitleaks = mods["adapters/gitleaks.js"];
+const report = mods["report.js"];
 
 test("maskSecret never returns the full secret", () => {
   assert.equal(mask.maskSecret("AKIA1234567890ABCD"), "AKIA…ABCD");
@@ -129,5 +131,16 @@ test("gitleaks parser masks secrets", () => {
   assert.equal(findings.length, 1);
   assert.equal(findings[0].evidence, "AKIA…ABCD");
   assert.equal(findings[0].category, "secrets");
+});
+
+test("report export includes limitations and keeps masked evidence", () => {
+  const json = report.reportToJson({
+    score: { score: 90, label: "Excellent", breakdown: [], explanation: "ok" },
+    coverage: { filesDiscovered: 1, filesAnalyzed: 1, filesSkipped: 0, filesFailed: 0, categories: {}, scanners: [], limitations: ["No CVE DB consulted."], timestamp: "2026-01-01T00:00:00Z" },
+    findings: [{ id: "1", ruleId: "secret.test", title: "Secret", category: "secrets", severity: "high", confidence: "confirmed", file: "a.txt", line: 1, column: 1, message: "m", impact: "i", remediation: "r", evidence: "AKIA…ABCD", source: "local-rule", status: "open" }],
+  });
+  assert.match(json, /No CVE DB consulted/);
+  assert.match(json, /AKIA…ABCD/);
+  assert.doesNotMatch(json, /AKIA1234567890ABCD/);
 });
 

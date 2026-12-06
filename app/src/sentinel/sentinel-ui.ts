@@ -3,7 +3,10 @@ import { runSentinelScan } from "./engine";
 import { loadHistory, setSuppression } from "./store";
 import { ADAPTERS, detectAdapter, parseAdapterFindings, runAdapter } from "./adapters";
 import { computeScore } from "./score";
+import { reportToHtml, reportToJson } from "./report";
 import type { SentinelFinding, SentinelReport } from "./types";
+import { save } from "@tauri-apps/plugin-dialog";
+import { invoke } from "@tauri-apps/api/core";
 
 const $ = (id: string) => document.getElementById(id)!;
 let lastActive = { path: null as string | null, text: null as string | null };
@@ -168,6 +171,26 @@ async function runExternalAdapter(id: "npm_audit" | "cargo_audit" | "gitleaks" |
   }
 }
 
+async function exportReport(kind: "json" | "html"): Promise<void> {
+  if (!lastReport) { $("sentinel-summary").textContent = "Run a scan before exporting a report."; return; }
+  const content = kind === "json" ? reportToJson(lastReport) : reportToHtml(lastReport);
+  const defaultName = kind === "json" ? "sentinel-report.json" : "sentinel-report.html";
+  try {
+    const path = await save({ defaultPath: defaultName, filters: [{ name: kind.toUpperCase(), extensions: [kind] }] });
+    if (!path) return;
+    await invoke("write_file", { path, contents: content });
+    $("sentinel-summary").textContent = `Report exported: ${path}`;
+  } catch {
+    // Browser fallback
+    const blob = new Blob([content], { type: kind === "json" ? "application/json" : "text/html" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = defaultName; a.click();
+    URL.revokeObjectURL(url);
+    $("sentinel-summary").textContent = `Report downloaded as ${defaultName}.`;
+  }
+}
+
 let wired = false;
 let getActiveState: (() => { path: string | null; text: string | null }) | null = null;
 
@@ -196,5 +219,9 @@ export function initSentinel(
   bind("sentinel-run-cargo-audit", "cargo_audit");
   bind("sentinel-run-gitleaks", "gitleaks");
   bind("sentinel-run-osv-scanner", "osv_scanner");
+  const jsonBtn = document.getElementById("sentinel-export-json");
+  if (jsonBtn) jsonBtn.addEventListener("click", () => { void exportReport("json"); });
+  const htmlBtn = document.getElementById("sentinel-export-html");
+  if (htmlBtn) htmlBtn.addEventListener("click", () => { void exportReport("html"); });
   void refreshAdapterStatus();
 }
