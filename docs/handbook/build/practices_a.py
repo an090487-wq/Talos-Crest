@@ -659,7 +659,9 @@ CHAPTERS = [
         ],
     },
     {
-        "id": "architecture",
+        # Keep this distinct from the Part I product chapter with the same
+        # slug; duplicate ids collide in the TOC page map.
+        "id": "practice-architecture",
         "title": "Architecture and Design",
         "deck": (
             "Architecture is the set of decisions that are expensive to reverse. These "

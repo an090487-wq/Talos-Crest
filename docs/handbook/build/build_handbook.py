@@ -128,6 +128,28 @@ def render_html(book_data, page_map=None) -> tuple[str, list[dict]]:
     return document, entries
 
 
+def check_unique_anchors(entries: list[dict]) -> None:
+    """Fail loudly when two chapters claim the same TOC anchor.
+
+    Duplicate anchors silently collapse in the page map, so 7 of 226 headings
+    lost their TOC page numbers when a practice chapter reused the Part I
+    ``architecture`` id. Catch that at build time instead of shipping a TOC
+    with missing numbers.
+    """
+    seen: dict[str, str] = {}
+    duplicates: list[str] = []
+    for entry in entries:
+        if entry["level"] not in (1, 2):
+            continue
+        anchor = entry["anchor"]
+        if anchor in seen:
+            duplicates.append(f"{anchor} ({seen[anchor]} / {entry['title']})")
+        else:
+            seen[anchor] = entry["title"]
+    if duplicates:
+        raise SystemExit("duplicate handbook anchors: " + "; ".join(duplicates))
+
+
 def write_html(document: str) -> Path:
     path = HERE / HTML_NAME
     path.write_text(document, encoding="utf-8")
@@ -201,6 +223,7 @@ def page_count(pdf_path: Path) -> int:
 def main() -> int:
     book_data = build_book_data()
     document, entries = render_html(book_data)
+    check_unique_anchors(entries)
     html_path = write_html(document)
     pdf_path = HANDBOOK / OUTPUT_NAME
     print_pdf(html_path, pdf_path)
