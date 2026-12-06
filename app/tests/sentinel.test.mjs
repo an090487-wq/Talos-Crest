@@ -20,7 +20,9 @@ async function loadTsModules(entries) {
     }).outputText;
     // Node ESM needs explicit extensions for relative imports.
     compiled = compiled.replace(/from\s+["'](\.\.?\/[^"']+)["']/g, (m, p) => p.endsWith('.js') ? m : `from "${p}.js"`);
-    await writeFile(resolve(dir, outName), compiled, "utf8");
+    const outPath = resolve(dir, outName);
+    await mkdir(dirname(outPath), { recursive: true });
+    await writeFile(outPath, compiled, "utf8");
   }
   const loaded = {};
   for (const [, outName] of entries) {
@@ -31,17 +33,20 @@ async function loadTsModules(entries) {
 
 const mods = await loadTsModules([
   ["src/sentinel/types.ts", "types.js"],
-  ["src/sentinel/rules/mask.ts", "mask.js"],
-  ["src/sentinel/rules/secrets.ts", "secrets.js"],
-  ["src/sentinel/rules/code.ts", "code.js"],
-  ["src/sentinel/rules/config.ts", "config.js"],
+  ["src/sentinel/rules/mask.ts", "rules/mask.js"],
+  ["src/sentinel/rules/secrets.ts", "rules/secrets.js"],
+  ["src/sentinel/rules/code.ts", "rules/code.js"],
+  ["src/sentinel/rules/config.ts", "rules/config.js"],
   ["src/sentinel/score.ts", "score.js"],
+  ["src/sentinel/adapters/npmAudit.ts", "adapters/npmAudit.js"],
 ]);
-const mask = mods["mask.js"];
-const secrets = mods["secrets.js"];
-const code = mods["code.js"];
-const config = mods["config.js"];
+
+const mask = mods["rules/mask.js"];
+const secrets = mods["rules/secrets.js"];
+const code = mods["rules/code.js"];
+const config = mods["rules/config.js"];
 const score = mods["score.js"];
+const npmAudit = mods["adapters/npmAudit.js"];
 
 test("maskSecret never returns the full secret", () => {
   assert.equal(mask.maskSecret("AKIA1234567890ABCD"), "AKIA…ABCD");
@@ -87,3 +92,22 @@ test("unscanned coverage does not become a perfect score by default when gaps ex
   assert.equal(report.score, 92);
   assert.match(report.explanation, /coverage-risk/);
 });
+
+test("npm audit parser normalizes advisory findings", () => {
+  const findings = npmAudit.parseNpmAudit(JSON.stringify({
+    vulnerabilities: {
+      lodash: {
+        severity: "high",
+        range: "<4.17.21",
+        fix: { name: "lodash", version: "4.17.21" },
+        via: [{ title: "Prototype Pollution", url: "https://example.test/advisory" }],
+      },
+    },
+  }));
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].severity, "high");
+  assert.equal(findings[0].category, "dependencies");
+  assert.match(findings[0].remediation, /4\.17\.21/);
+  assert.equal(findings[0].confidence, "confirmed");
+});
+

@@ -5643,6 +5643,100 @@ mod tests {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 #[derive(serde::Serialize)]
+struct SentinelToolResult {
+    tool: String,
+    available: bool,
+    version: Option<String>,
+    exit_code: Option<i32>,
+    stdout: String,
+    stderr: String,
+    timed_out: bool,
+    note: Option<String>,
+}
+
+fn command_output_text(bytes: Vec<u8>) -> String {
+    String::from_utf8_lossy(&bytes).chars().take(200_000).collect()
+}
+
+fn run_captured(program: &str, args: &[&str], cwd: &Path, timeout_ms: u64) -> Result<std::process::Output, String> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(program)
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to start {program}: {e}"))?;
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(_status) = child.try_wait().map_err(|e| e.to_string())? {
+            return child.wait_with_output().map_err(|e| e.to_string());
+        }
+        if start.elapsed().as_millis() as u64 > timeout_ms {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("timeout".to_string());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[tauri::command]
+fn sentinel_tool_version(tool: String) -> Result<SentinelToolResult, String> {
+    let (program, args): (&str, Vec<&str>) = match tool.as_str() {
+        "npm_audit" => ("npm", vec!["--version"]),
+        "cargo_audit" => ("cargo-audit", vec!["--version"]),
+        "gitleaks" => ("gitleaks", vec!["version"]),
+        "osv_scanner" => ("osv-scanner", vec!["--version"]),
+        _ => return Err("Unsupported tool".to_string()),
+    };
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    match run_captured(program, &args, &cwd, 10_000) {
+        Ok(out) => Ok(SentinelToolResult {
+            tool,
+            available: out.status.success(),
+            version: Some(command_output_text(out.stdout).trim().to_string()).filter(|s| !s.is_empty()),
+            exit_code: out.status.code(),
+            stdout: String::new(),
+            stderr: command_output_text(out.stderr),
+            timed_out: false,
+            note: None,
+        }),
+        Err(e) if e == "timeout" => Ok(SentinelToolResult { tool, available: false, version: None, exit_code: None, stdout: String::new(), stderr: String::new(), timed_out: true, note: Some("Version check timed out".to_string()) }),
+        Err(e) => Ok(SentinelToolResult { tool, available: false, version: None, exit_code: None, stdout: String::new(), stderr: String::new(), timed_out: false, note: Some(e) }),
+    }
+}
+
+#[tauri::command]
+fn sentinel_run_tool(tool: String, cwd: String) -> Result<SentinelToolResult, String> {
+    let cwd_path = PathBuf::from(&cwd);
+    if !cwd_path.is_dir() { return Err("Scan directory does not exist".to_string()); }
+    let (program, args, timeout_ms): (&str, Vec<&str>, u64) = match tool.as_str() {
+        // npm audit returns non-zero when vulnerabilities are found; that is a result, not a crash.
+        "npm_audit" => ("npm", vec!["audit", "--json"], 120_000),
+        "cargo_audit" => ("cargo-audit", vec!["--json"], 120_000),
+        "gitleaks" => ("gitleaks", vec!["detect", "--no-git", "--report-format", "json", "--report-path", "/dev/stdout", "--source", "."], 120_000),
+        "osv_scanner" => ("osv-scanner", vec!["--format", "json", "-r", "."], 120_000),
+        _ => return Err("Unsupported tool".to_string()),
+    };
+    match run_captured(program, &args, &cwd_path, timeout_ms) {
+        Ok(out) => Ok(SentinelToolResult {
+            tool,
+            available: true,
+            version: None,
+            exit_code: out.status.code(),
+            stdout: command_output_text(out.stdout),
+            stderr: command_output_text(out.stderr),
+            timed_out: false,
+            note: None,
+        }),
+        Err(e) if e == "timeout" => Ok(SentinelToolResult { tool, available: true, version: None, exit_code: None, stdout: String::new(), stderr: String::new(), timed_out: true, note: Some("Tool timed out".to_string()) }),
+        Err(e) => Ok(SentinelToolResult { tool, available: false, version: None, exit_code: None, stdout: String::new(), stderr: String::new(), timed_out: false, note: Some(e) }),
+    }
+}
+
+#[derive(serde::Serialize)]
 struct SentinelFileEntry {
     path: String,
     bytes: u64,
@@ -5737,6 +5831,8 @@ pub fn run() {
             workspace_entry_metadata,
             search_workspace_text,
             sentinel_list_files,
+            sentinel_tool_version,
+            sentinel_run_tool,
             list_recent_workspaces,
             remember_workspace,
             clear_recent_workspaces,

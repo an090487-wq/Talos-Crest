@@ -1,16 +1,28 @@
 import { getWindowValue } from "../window-state";
 import { runSentinelScan } from "./engine";
 import { loadHistory, setSuppression } from "./store";
+import { ADAPTERS, detectAdapter, parseAdapterFindings, runAdapter } from "./adapters";
+import { computeScore } from "./score";
 import type { SentinelFinding, SentinelReport } from "./types";
 
 const $ = (id: string) => document.getElementById(id)!;
 let lastActive = { path: null as string | null, text: null as string | null };
+let lastReport: SentinelReport | null = null;
+let adapterStatusLine = "Adapters: not checked yet.";
 
 function severityLabel(f: SentinelFinding): string {
   return `${f.severity.toUpperCase()} · ${f.confidence} · ${f.category} · ${f.status}`;
 }
 
+function mergeReport(base: SentinelReport, extra: SentinelFinding[]): SentinelReport {
+  const findings = [...base.findings, ...extra];
+  const deduped = [...new Map(findings.map((f) => [f.id, f])).values()];
+  const coverage = { ...base.coverage, limitations: [...base.coverage.limitations, "npm audit results were merged (advisory data comes from npm registry when npm audit runs)."] };
+  return { ...base, coverage, findings: deduped, score: computeScore(deduped, coverage) };
+}
+
 function render(report: SentinelReport): void {
+  lastReport = report;
   $("sentinel-summary").textContent =
     `Score ${report.score.score}/100 (${report.score.label}). ${report.score.explanation}`;
   const c = report.coverage;
@@ -21,7 +33,7 @@ function render(report: SentinelReport): void {
   $("sentinel-coverage").textContent =
     `Coverage: ${c.filesAnalyzed}/${c.filesDiscovered} analyzed, ${c.filesSkipped} skipped, ${c.filesFailed} failed. ` +
     `Scanners: ${c.scanners.map((s) => `${s.name} [${s.status}${s.version !== "n/a" ? ` ${s.version}` : ""}]`).join(", ")}. ` +
-    `Categories: ${cats}. Limitations: ${c.limitations.join(" ")}${delta}`;
+    `${adapterStatusLine} Categories: ${cats}. Limitations: ${c.limitations.join(" ")}${delta}`;
   const list = $("sentinel-findings");
   list.replaceChildren();
   if (report.findings.length === 0) {
@@ -93,6 +105,39 @@ export async function runAndRender(activeFile: string | null, activeText: string
   }
 }
 
+async function refreshAdapterStatus(): Promise<void> {
+  const results = await Promise.all(ADAPTERS.map(async (a) => {
+    try { return { a, r: await detectAdapter(a.id) }; }
+    catch (error) { return { a, r: { tool: a.id, available: false, version: null, exit_code: null, stdout: "", stderr: "", timed_out: false, note: String(error) } }; }
+  }));
+  adapterStatusLine = "Adapters: " + results.map(({ a, r }) => `${a.name}=${r.available ? `available${r.version ? ` (${r.version})` : ""}` : `missing${r.note ? ` (${r.note})` : ""}`}`).join("; ") + ".";
+  if (lastReport) render(lastReport);
+}
+
+async function runNpmAudit(): Promise<void> {
+  const root = getWindowValue("talos.workspace-root");
+  if (!root) { $("sentinel-summary").textContent = "Select a workspace before running npm audit."; return; }
+  $("sentinel-summary").textContent = "Running npm audit (contacts npm registry for advisories) …";
+  try {
+    const result = await runAdapter("npm_audit", root);
+    adapterStatusLine = `Adapters: npm audit ${result.available ? "ran" : "unavailable"}${result.version ? ` (${result.version})` : ""}${result.note ? ` — ${result.note}` : ""}.`;
+    if (!result.available) {
+      $("sentinel-summary").textContent = `npm audit unavailable: ${result.note || result.stderr || "not installed"}`;
+      if (lastReport) render(lastReport);
+      return;
+    }
+    const findings = parseAdapterFindings("npm_audit", result.stdout);
+    const base = lastReport ?? await runSentinelScan({ workspaceRoot: root, activeFile: lastActive.path, activeText: lastActive.text });
+    const merged = mergeReport(base, findings);
+    render(merged);
+    $("sentinel-summary").textContent =
+      `npm audit completed (exit ${result.exit_code ?? "?"}). Parsed ${findings.length} advisory finding(s). ` +
+      `Raw output was parsed locally; no source code was uploaded. ${merged.score.explanation}`;
+  } catch (error) {
+    $("sentinel-summary").textContent = `npm audit failed: ${String(error)}`;
+  }
+}
+
 let wired = false;
 let getActiveState: (() => { path: string | null; text: string | null }) | null = null;
 
@@ -105,4 +150,7 @@ export function initSentinel(getActive: () => { path: string | null; text: strin
     const active = getActiveState?.() ?? { path: null, text: null };
     void runAndRender(active.path, active.text);
   });
+  const npmBtn = document.getElementById("sentinel-run-npm-audit");
+  if (npmBtn) npmBtn.addEventListener("click", () => { void runNpmAudit(); });
+  void refreshAdapterStatus();
 }
