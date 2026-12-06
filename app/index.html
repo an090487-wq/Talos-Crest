@@ -1396,6 +1396,15 @@
         <button id="close-save" class="accent" value="save">Save and Close</button>
       </div>
     </dialog>
+    <dialog id="references-dialog" class="workspace-dialog" aria-label="References">
+      <header>
+        <strong>References</strong>
+        <span class="spacer"></span>
+        <button id="references-close" class="mini" aria-label="Close references">×</button>
+      </header>
+      <div id="references-status" class="workspace-dialog-status" role="status">No references.</div>
+      <div id="references-results" class="workspace-results" role="listbox" aria-label="Reference locations"></div>
+    </dialog>
     <dialog id="goto-line-dialog" class="workspace-dialog" aria-label="Go to Line">
       <form id="goto-line-form" method="dialog">
         <label for="goto-line-input">Go to line (Ctrl+G)</label>

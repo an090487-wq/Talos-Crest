@@ -74,15 +74,19 @@ import {
   lspComplete,
   lspDiagnosticsForActive,
   lspDocumentChanged,
+  lspFindReferences,
   lspFormatDocument,
   lspGoToDefinition,
   lspHoverExtension,
   lspIsActive,
+  lspPositionToOffset,
+  lspRenameSymbol,
   lspStatusText,
   setLspDefinitionHandler,
   setLspNotifier,
   setLspStatusListener,
   type LspPosition,
+  type LspLocation,
 } from "./lsp";
 import { openBinaryUi } from "./binary-preview";
 import { openErrorRulesDialog } from "./error-rules-ui";
@@ -92,6 +96,7 @@ import { openPdf, isPdfFocused, initPdfPane } from "./pdf";
 import { clearExtensionThemePreference, initExtensions, installedSnippets } from "./extensions";
 import { chooseWorkspace, createExplorerEntry, initArchitectureExplorer, openQuickOpen, openObservatory, openRecentWorkspace, openWorkspace, rememberRecent, selectExplorerPath, setExplorerIconPack } from "./architecture";
 import { currentWorkspace, markWorkspaceIndexing, subscribeWorkspace } from "./workspace";
+import { sameWorkspaceRoot } from "./workspace-paths";
 import { initCommandPalette, openCommandPalette } from "./command-palette";
 import { collectOutline } from "./outline";
 import { initSourceControl, openSourceControl } from "./source-control";
@@ -512,6 +517,8 @@ const SHORTCUTS: Shortcut[] = [
   { id: "navigate.goto-line", label: "Go to line", keys: "Mod+G", group: "Navigate", scope: "editor", run: () => openGotoLine() },
   { id: "navigate.goto-symbol", label: "Go to symbol", keys: "Mod+Shift+O", group: "Navigate", run: () => openGotoSymbol() },
   { id: "navigate.definition", label: "Go to definition", keys: "F12", group: "Navigate", scope: "editor", run: () => void goToDefinitionAtCursor() },
+  { id: "navigate.references", label: "Find references", keys: "Shift+F12", group: "Navigate", scope: "editor", run: () => void guard(findReferencesAtCursor) },
+  { id: "edit.rename-symbol", label: "Rename symbol", keys: "F2", group: "Edit", scope: "editor", run: () => void guard(renameSymbolAtCursor) },
 
   { id: "view.command-palette", label: "Command palette", keys: "Mod+K", group: "View", run: () => openCommandPalette() },
   { id: "view.terminal", label: "Focus integrated terminal", keys: "Mod+`", group: "View", run: () => openTerminalUi() },
@@ -2780,6 +2787,124 @@ async function goToDefinitionAtCursor(): Promise<void> {
   await lspGoToDefinition(view);
 }
 
+function showReferencesDialog(locations: LspLocation[]): void {
+  const dialog = $("references-dialog") as HTMLDialogElement;
+  const status = $("references-status");
+  const list = $("references-results");
+  list.replaceChildren();
+  status.textContent = locations.length === 1 ? "1 reference." : `${locations.length} references.`;
+  for (const location of locations) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "workspace-result";
+    button.role = "option";
+    const name = location.path.split(/[\\/]/).pop() ?? location.path;
+    const line = location.range.start.line + 1;
+    const column = location.range.start.character + 1;
+    button.textContent = `${name}:${line}:${column} — ${location.path}`;
+    button.title = location.path;
+    button.addEventListener("click", () => {
+      dialog.close();
+      void guard(() => openDefinitionAt(location.path, location.range.start));
+    });
+    list.appendChild(button);
+  }
+  if (!dialog.open) dialog.showModal();
+}
+
+async function findReferencesAtCursor(): Promise<void> {
+  const locations = await lspFindReferences(view);
+  if (!locations.length) return;
+  // If only one result and it's in the current file, just jump.
+  const activePath = currentPath;
+  if (locations.length === 1 && activePath && sameWorkspaceRoot(locations[0].path, activePath)) {
+    await openDefinitionAt(locations[0].path, locations[0].range.start);
+    return;
+  }
+  showReferencesDialog(locations);
+}
+
+function promptForText(title: string, message: string, value: string): Promise<string | null> {
+  const dialog = $("shell-prompt-dialog") as HTMLDialogElement;
+  const form = $("shell-prompt-form") as HTMLFormElement;
+  const titleEl = $("shell-prompt-title");
+  const messageEl = $("shell-prompt-message");
+  const input = $("shell-prompt-input") as HTMLInputElement;
+  titleEl.textContent = title;
+  messageEl.textContent = message;
+  input.value = value;
+  input.placeholder = value || "Value";
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result: string | null) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+    const cleanup = () => {
+      dialog.removeEventListener("close", onClose);
+      form.removeEventListener("submit", onSubmit);
+      cancel.removeEventListener("click", onCancel);
+    };
+    const onCancel = () => {
+      dialog.close();
+      finish(null);
+    };
+    const onSubmit = (event: Event) => {
+      event.preventDefault();
+      const next = input.value.trim();
+      dialog.close();
+      finish(next || null);
+    };
+    const onClose = () => finish(null);
+    const cancel = $("shell-prompt-cancel");
+    cancel.addEventListener("click", onCancel, { once: true });
+    form.addEventListener("submit", onSubmit, { once: true });
+    dialog.addEventListener("close", onClose, { once: true });
+    if (!dialog.open) dialog.showModal();
+    input.focus();
+    input.select();
+  });
+}
+
+async function renameSymbolAtCursor(): Promise<void> {
+  if (!lspIsActive()) {
+    say("Rename is available only when a language server advertises it for this file.");
+    return;
+  }
+  const word = view.state.wordAt(view.state.selection.main.head);
+  const current = word ? view.state.sliceDoc(word.from, word.to) : "";
+  const newName = await promptForText("Rename Symbol", "Enter the new symbol name.", current);
+  if (!newName || newName === current) return;
+  const changes = await lspRenameSymbol(view, newName);
+  if (!changes) return;
+  const activePath = currentPath;
+  const currentFileChange = activePath
+    ? changes.find((entry) => sameWorkspaceRoot(entry.path, activePath))
+    : null;
+  const otherFiles = changes.filter((entry) => !currentFileChange || !sameWorkspaceRoot(entry.path, currentFileChange.path));
+  if (currentFileChange) {
+    const doc = view.state.doc;
+    const mapped = currentFileChange.edits
+      .map((edit) => ({
+        from: lspPositionToOffset(doc, edit.range.start),
+        to: lspPositionToOffset(doc, edit.range.end),
+        insert: edit.newText,
+      }))
+      .sort((left, right) => right.from - left.from);
+    view.dispatch({ changes: mapped });
+    scheduleLspSync();
+  }
+  if (otherFiles.length > 0) {
+    say(
+      `Renamed in the active file. ${otherFiles.length} other file(s) also contain edits; cross-file apply is not automatic yet.`,
+    );
+  } else {
+    say(`Renamed symbol to "${newName}".`);
+  }
+}
+
 // Snippet packs are installed from the extension market. They are offered on
 // demand with Ctrl+Space so typing never pays for completion queries.
 function snippetCompletionSource(context: CompletionContext): CompletionResult | null {
@@ -3068,7 +3193,8 @@ $("goto-line-form").addEventListener("submit", (event) => {
   ($("goto-line-dialog") as HTMLDialogElement).close();
   view.focus();
 });
-for (const dialogId of ["goto-line-dialog", "symbol-dialog"]) {
+$("references-close").addEventListener("click", () => ($("references-dialog") as HTMLDialogElement).close());
+for (const dialogId of ["goto-line-dialog", "symbol-dialog", "references-dialog"]) {
   $(dialogId).addEventListener("close", () => view.focus());
 }
 $("symbol-search").addEventListener("input", () => {

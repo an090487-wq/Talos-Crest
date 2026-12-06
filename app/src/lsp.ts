@@ -102,6 +102,8 @@ interface ActiveSession {
     hover: boolean;
     definition: boolean;
     formatting: boolean;
+    references: boolean;
+    rename: boolean;
   };
 }
 
@@ -515,7 +517,14 @@ async function startSession(server: LspServerInfo, root: string | null): Promise
       root,
       initialized: false,
       doc: null,
-      capabilities: { completion: false, hover: false, definition: false, formatting: false },
+      capabilities: {
+        completion: false,
+        hover: false,
+        definition: false,
+        formatting: false,
+        references: false,
+        rename: false,
+      },
     };
     active = session;
     const result = (await request(
@@ -539,6 +548,8 @@ async function startSession(server: LspServerInfo, root: string | null): Promise
             },
             hover: { dynamicRegistration: false, contentFormat: ["markdown", "plaintext"] },
             definition: { dynamicRegistration: false, linkSupport: true },
+            references: { dynamicRegistration: false },
+            rename: { dynamicRegistration: false, prepareSupport: false },
             formatting: { dynamicRegistration: false },
             publishDiagnostics: { relatedInformation: false, versionSupport: false },
           },
@@ -555,6 +566,8 @@ async function startSession(server: LspServerInfo, root: string | null): Promise
       hover: Boolean(capabilities.hoverProvider),
       definition: Boolean(capabilities.definitionProvider),
       formatting: Boolean(capabilities.documentFormattingProvider),
+      references: Boolean(capabilities.referencesProvider),
+      rename: Boolean(capabilities.renameProvider),
     };
     session.initialized = true;
     await notifyServer(session, "initialized", {});
@@ -580,6 +593,8 @@ function intelligenceSummary(capabilities: ActiveSession["capabilities"]): strin
   if (capabilities.completion) parts.push("completion");
   if (capabilities.hover) parts.push("hover");
   if (capabilities.definition) parts.push("go to definition");
+  if (capabilities.references) parts.push("references");
+  if (capabilities.rename) parts.push("rename");
   if (capabilities.formatting) parts.push("formatting");
   if (!parts.length) return "This server did not advertise editor features Talos uses; diagnostics only.";
   return `Server-provided ${parts.join(", ")} are available, plus diagnostics.`;
@@ -889,5 +904,101 @@ export async function lspFormatDocument(view: EditorView): Promise<boolean> {
   } catch (error) {
     notify(`Format document failed: ${error instanceof Error ? error.message : String(error)}`);
     return false;
+  }
+}
+
+export interface LspLocation {
+  path: string;
+  range: LspRange;
+}
+
+function normalizeLocations(result: unknown): LspLocation[] {
+  const candidates = Array.isArray(result) ? result : result ? [result] : [];
+  const out: LspLocation[] = [];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    const value = candidate as {
+      uri?: unknown;
+      range?: LspRange;
+      targetUri?: unknown;
+      targetSelectionRange?: LspRange;
+      targetRange?: LspRange;
+    };
+    const uri = typeof value.uri === "string" ? value.uri : typeof value.targetUri === "string" ? value.targetUri : null;
+    const range = value.range ?? value.targetSelectionRange ?? value.targetRange;
+    if (!uri || !range) continue;
+    const path = uriToPath(uri);
+    if (!path) continue;
+    const key = `${path}:${range.start.line}:${range.start.character}:${range.end.line}:${range.end.character}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ path, range });
+  }
+  return out;
+}
+
+export async function lspFindReferences(view: EditorView): Promise<LspLocation[]> {
+  const session = active;
+  if (!session?.initialized || !session.doc || !session.capabilities.references) {
+    notify("No language server references provider is active for this file.");
+    return [];
+  }
+  try {
+    const result = await request(session, "textDocument/references", {
+      textDocument: { uri: session.doc.uri },
+      position: offsetToLspPosition(view.state.doc, view.state.selection.main.head),
+      context: { includeDeclaration: true },
+    });
+    if (active !== session) return [];
+    const locations = normalizeLocations(result);
+    if (!locations.length) notify("The language server did not find references at the cursor.");
+    return locations;
+  } catch (error) {
+    notify(`Find references failed: ${error instanceof Error ? error.message : String(error)}`);
+    return [];
+  }
+}
+
+export async function lspRenameSymbol(
+  view: EditorView,
+  newName: string,
+): Promise<{ path: string; edits: { range: LspRange; newText: string }[] }[] | null> {
+  const session = active;
+  if (!session?.initialized || !session.doc || !session.capabilities.rename) {
+    notify("No language server rename provider is active for this file.");
+    return null;
+  }
+  try {
+    const result = (await request(session, "textDocument/rename", {
+      textDocument: { uri: session.doc.uri },
+      position: offsetToLspPosition(view.state.doc, view.state.selection.main.head),
+      newName,
+    })) as { changes?: Record<string, { range: LspRange; newText: string }[]>; documentChanges?: unknown[] } | null;
+    if (active !== session) return null;
+    const grouped = new Map<string, { range: LspRange; newText: string }[]>();
+    if (result?.changes && typeof result.changes === "object") {
+      for (const [uri, edits] of Object.entries(result.changes)) {
+        const path = uriToPath(uri);
+        if (!path || !Array.isArray(edits)) continue;
+        grouped.set(path, [...(grouped.get(path) ?? []), ...edits]);
+      }
+    }
+    // Some servers return documentChanges (text edits). Handle the simple form.
+    if (grouped.size === 0 && Array.isArray(result?.documentChanges)) {
+      for (const change of result.documentChanges) {
+        const item = change as { textDocument?: { uri?: string }; edits?: { range: LspRange; newText: string }[] };
+        const path = typeof item.textDocument?.uri === "string" ? uriToPath(item.textDocument.uri) : null;
+        if (!path || !Array.isArray(item.edits)) continue;
+        grouped.set(path, [...(grouped.get(path) ?? []), ...item.edits]);
+      }
+    }
+    if (grouped.size === 0) {
+      notify("The language server did not return rename edits for this symbol.");
+      return null;
+    }
+    return [...grouped.entries()].map(([path, edits]) => ({ path, edits }));
+  } catch (error) {
+    notify(`Rename symbol failed: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
   }
 }
