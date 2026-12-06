@@ -1418,6 +1418,11 @@
       </header>
       <div id="sentinel-summary" class="workspace-dialog-status" role="status">Local-first security analysis. Not a guarantee of security.</div>
       <div id="sentinel-coverage" class="workspace-dialog-status" role="status"></div>
+      <div class="workspace-dialog-status" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <label>Severity <select id="sentinel-filter-severity"><option value="all">All</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="info">Info</option></select></label>
+        <label>Status <select id="sentinel-filter-status"><option value="all">All</option><option value="open">Open</option><option value="reviewed">Reviewed</option><option value="suppressed">Suppressed</option></select></label>
+        <label>Category <select id="sentinel-filter-category"><option value="all">All</option><option value="secrets">Secrets</option><option value="source-code">Source code</option><option value="dependencies">Dependencies</option><option value="configuration">Configuration</option></select></label>
+      </div>
       <div id="sentinel-findings" class="workspace-results" role="listbox" aria-label="Security findings"></div>
     </dialog>
     <dialog id="goto-line-dialog" class="workspace-dialog" aria-label="Go to Line">

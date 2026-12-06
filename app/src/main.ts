@@ -461,7 +461,22 @@ let sentinelUiModulePromise: Promise<SentinelUiModule> | null = null;
 async function openSentinelUi(): Promise<void> {
   sentinelUiModulePromise ??= import("./sentinel/sentinel-ui");
   const module = await sentinelUiModulePromise;
-  module.initSentinel(() => ({ path: currentPath, text: view.state.doc.toString() }));
+  module.initSentinel(
+    () => ({ path: currentPath, text: view.state.doc.toString() }),
+    {
+      onOpenFinding: (file, line, column) => {
+        void guard(async () => {
+          await openAny(file);
+          if (line) {
+            const targetLine = view.state.doc.line(Math.min(line, view.state.doc.lines));
+            const anchor = Math.min(targetLine.from + Math.max(0, (column ?? 1) - 1), targetLine.to);
+            view.dispatch({ selection: { anchor }, scrollIntoView: true, effects: EditorView.scrollIntoView(anchor, { y: "center" }) });
+            view.focus();
+          }
+        });
+      },
+    },
+  );
   await module.openSentinel(currentPath, view.state.doc.toString());
 }
 

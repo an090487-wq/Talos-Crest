@@ -9,6 +9,7 @@ const $ = (id: string) => document.getElementById(id)!;
 let lastActive = { path: null as string | null, text: null as string | null };
 let lastReport: SentinelReport | null = null;
 let adapterStatusLine = "Adapters: not checked yet.";
+let onOpenFinding: ((file: string, line: number | null, column: number | null) => void) | null = null;
 
 function severityLabel(f: SentinelFinding): string {
   return `${f.severity.toUpperCase()} · ${f.confidence} · ${f.category} · ${f.status}`;
@@ -19,6 +20,13 @@ function mergeReport(base: SentinelReport, extra: SentinelFinding[]): SentinelRe
   const deduped = [...new Map(findings.map((f) => [f.id, f])).values()];
   const coverage = { ...base.coverage, limitations: [...base.coverage.limitations, "External adapter findings were merged. Advisory tools may use their own local/network advisory sources; no source code was uploaded by Talos."] };
   return { ...base, coverage, findings: deduped, score: computeScore(deduped, coverage) };
+}
+
+function filteredFindings(report: SentinelReport): SentinelFinding[] {
+  const sev = (document.getElementById("sentinel-filter-severity") as HTMLSelectElement | null)?.value ?? "all";
+  const status = (document.getElementById("sentinel-filter-status") as HTMLSelectElement | null)?.value ?? "all";
+  const cat = (document.getElementById("sentinel-filter-category") as HTMLSelectElement | null)?.value ?? "all";
+  return report.findings.filter((f) => (sev === "all" || f.severity === sev) && (status === "all" || f.status === status) && (cat === "all" || f.category === cat));
 }
 
 function render(report: SentinelReport): void {
@@ -36,14 +44,17 @@ function render(report: SentinelReport): void {
     `${adapterStatusLine} Categories: ${cats}. Limitations: ${c.limitations.join(" ")}${delta}`;
   const list = $("sentinel-findings");
   list.replaceChildren();
-  if (report.findings.length === 0) {
+  const visible = filteredFindings(report);
+  if (visible.length === 0) {
     const empty = document.createElement("div");
     empty.className = "workspace-dialog-status";
-    empty.textContent = "No findings from local rules in the analyzed scope. This is not proof the project is secure.";
+    empty.textContent = report.findings.length === 0
+      ? "No findings from local rules in the analyzed scope. This is not proof the project is secure."
+      : "No findings match the current filters.";
     list.appendChild(empty);
     return;
   }
-  for (const f of report.findings) {
+  for (const f of visible) {
     const row = document.createElement("div");
     row.className = "workspace-result";
     row.setAttribute("role", "option");
@@ -59,6 +70,16 @@ function render(report: SentinelReport): void {
     actions.style.display = "flex";
     actions.style.gap = "6px";
     actions.style.marginTop = "6px";
+    if (f.file && onOpenFinding) {
+      const openBtn = document.createElement("button");
+      openBtn.className = "mini";
+      openBtn.textContent = "Open";
+      openBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        onOpenFinding?.(f.file as string, f.line, f.column);
+      });
+      actions.append(openBtn);
+    }
     const reviewBtn = document.createElement("button");
     reviewBtn.className = "mini";
     reviewBtn.textContent = f.status === "reviewed" ? "Unmark reviewed" : "Mark reviewed";
@@ -77,6 +98,7 @@ function render(report: SentinelReport): void {
     });
     actions.append(reviewBtn, suppressBtn);
     row.append(top, body, actions);
+    row.addEventListener("click", () => { if (f.file && onOpenFinding) onOpenFinding(f.file, f.line, f.column); });
     list.appendChild(row);
   }
 }
@@ -149,8 +171,12 @@ async function runExternalAdapter(id: "npm_audit" | "cargo_audit" | "gitleaks" |
 let wired = false;
 let getActiveState: (() => { path: string | null; text: string | null }) | null = null;
 
-export function initSentinel(getActive: () => { path: string | null; text: string | null }): void {
+export function initSentinel(
+  getActive: () => { path: string | null; text: string | null },
+  options?: { onOpenFinding?: (file: string, line: number | null, column: number | null) => void },
+): void {
   getActiveState = getActive;
+  if (options?.onOpenFinding) onOpenFinding = options.onOpenFinding;
   if (wired) return;
   wired = true;
   $("sentinel-close").addEventListener("click", () => ($("sentinel-dialog") as HTMLDialogElement).close());
@@ -158,6 +184,10 @@ export function initSentinel(getActive: () => { path: string | null; text: strin
     const active = getActiveState?.() ?? { path: null, text: null };
     void runAndRender(active.path, active.text);
   });
+  for (const id of ["sentinel-filter-severity", "sentinel-filter-status", "sentinel-filter-category"]) {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("change", () => { if (lastReport) render(lastReport); });
+  }
   const bind = (id: string, tool: "npm_audit" | "cargo_audit" | "gitleaks" | "osv_scanner") => {
     const btn = document.getElementById(id);
     if (btn) btn.addEventListener("click", () => { void runExternalAdapter(tool); });
