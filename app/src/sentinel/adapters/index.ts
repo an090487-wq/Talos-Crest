@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { SentinelFinding } from "../types";
 import { parseNpmAudit } from "./npmAudit";
+import { parseCargoAudit } from "./cargoAudit";
+import { parseGitleaks } from "./gitleaks";
+import { parseOsvScanner } from "./osvScanner";
 
 export interface ToolResult {
   tool: string;
@@ -36,9 +39,14 @@ export async function runAdapter(id: Adapter["id"], cwd: string): Promise<ToolRe
 }
 
 export { parseNpmAudit } from "./npmAudit";
+export { parseCargoAudit } from "./cargoAudit";
+export { parseGitleaks } from "./gitleaks";
+export { parseOsvScanner } from "./osvScanner";
 
 export function parseAdapterFindings(id: Adapter["id"], stdout: string): SentinelFinding[] {
   if (id === "npm_audit") return parseNpmAudit(stdout);
-  // Other adapters: wiring exists; parsing can be added per tool output format.
+  if (id === "cargo_audit") return parseCargoAudit(stdout);
+  if (id === "gitleaks") return parseGitleaks(stdout);
+  if (id === "osv_scanner") return parseOsvScanner(stdout);
   return [];
 }

@@ -17,7 +17,7 @@ function severityLabel(f: SentinelFinding): string {
 function mergeReport(base: SentinelReport, extra: SentinelFinding[]): SentinelReport {
   const findings = [...base.findings, ...extra];
   const deduped = [...new Map(findings.map((f) => [f.id, f])).values()];
-  const coverage = { ...base.coverage, limitations: [...base.coverage.limitations, "npm audit results were merged (advisory data comes from npm registry when npm audit runs)."] };
+  const coverage = { ...base.coverage, limitations: [...base.coverage.limitations, "External adapter findings were merged. Advisory tools may use their own local/network advisory sources; no source code was uploaded by Talos."] };
   return { ...base, coverage, findings: deduped, score: computeScore(deduped, coverage) };
 }
 
@@ -114,27 +114,35 @@ async function refreshAdapterStatus(): Promise<void> {
   if (lastReport) render(lastReport);
 }
 
-async function runNpmAudit(): Promise<void> {
+const ADAPTER_NOTES: Record<string, string> = {
+  npm_audit: "contacts npm registry for advisories",
+  cargo_audit: "reads local Cargo.lock and advisory data (if configured by cargo-audit)",
+  gitleaks: "scans local files (no source upload)",
+  osv_scanner: "may query OSV advisory database depending on mode",
+};
+
+async function runExternalAdapter(id: "npm_audit" | "cargo_audit" | "gitleaks" | "osv_scanner"): Promise<void> {
   const root = getWindowValue("talos.workspace-root");
-  if (!root) { $("sentinel-summary").textContent = "Select a workspace before running npm audit."; return; }
-  $("sentinel-summary").textContent = "Running npm audit (contacts npm registry for advisories) …";
+  if (!root) { $("sentinel-summary").textContent = "Select a workspace before running external scanners."; return; }
+  const note = ADAPTER_NOTES[id] || "runs locally";
+  $("sentinel-summary").textContent = `Running ${id} (${note})…`;
   try {
-    const result = await runAdapter("npm_audit", root);
-    adapterStatusLine = `Adapters: npm audit ${result.available ? "ran" : "unavailable"}${result.version ? ` (${result.version})` : ""}${result.note ? ` — ${result.note}` : ""}.`;
+    const result = await runAdapter(id, root);
     if (!result.available) {
-      $("sentinel-summary").textContent = `npm audit unavailable: ${result.note || result.stderr || "not installed"}`;
+      adapterStatusLine = `Adapters: ${id} unavailable${result.note ? ` (${result.note})` : ""}${result.stderr ? ` — ${result.stderr.slice(0, 120)}` : ""}.`;
+      $("sentinel-summary").textContent = `${id} unavailable: ${result.note || result.stderr || "not installed"}.`;
       if (lastReport) render(lastReport);
       return;
     }
-    const findings = parseAdapterFindings("npm_audit", result.stdout);
+    const findings = parseAdapterFindings(id, result.stdout);
     const base = lastReport ?? await runSentinelScan({ workspaceRoot: root, activeFile: lastActive.path, activeText: lastActive.text });
     const merged = mergeReport(base, findings);
     render(merged);
     $("sentinel-summary").textContent =
-      `npm audit completed (exit ${result.exit_code ?? "?"}). Parsed ${findings.length} advisory finding(s). ` +
-      `Raw output was parsed locally; no source code was uploaded. ${merged.score.explanation}`;
+      `${id} completed (exit ${result.exit_code ?? "?"}, timed out: ${result.timed_out}). Parsed ${findings.length} finding(s). ` +
+      `Output parsed locally; no source code uploaded. ${merged.score.explanation}`;
   } catch (error) {
-    $("sentinel-summary").textContent = `npm audit failed: ${String(error)}`;
+    $("sentinel-summary").textContent = `${id} failed: ${String(error)}`;
   }
 }
 
@@ -150,7 +158,13 @@ export function initSentinel(getActive: () => { path: string | null; text: strin
     const active = getActiveState?.() ?? { path: null, text: null };
     void runAndRender(active.path, active.text);
   });
-  const npmBtn = document.getElementById("sentinel-run-npm-audit");
-  if (npmBtn) npmBtn.addEventListener("click", () => { void runNpmAudit(); });
+  const bind = (id: string, tool: "npm_audit" | "cargo_audit" | "gitleaks" | "osv_scanner") => {
+    const btn = document.getElementById(id);
+    if (btn) btn.addEventListener("click", () => { void runExternalAdapter(tool); });
+  };
+  bind("sentinel-run-npm-audit", "npm_audit");
+  bind("sentinel-run-cargo-audit", "cargo_audit");
+  bind("sentinel-run-gitleaks", "gitleaks");
+  bind("sentinel-run-osv-scanner", "osv_scanner");
   void refreshAdapterStatus();
 }

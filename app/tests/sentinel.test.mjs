@@ -39,6 +39,8 @@ const mods = await loadTsModules([
   ["src/sentinel/rules/config.ts", "rules/config.js"],
   ["src/sentinel/score.ts", "score.js"],
   ["src/sentinel/adapters/npmAudit.ts", "adapters/npmAudit.js"],
+  ["src/sentinel/adapters/cargoAudit.ts", "adapters/cargoAudit.js"],
+  ["src/sentinel/adapters/gitleaks.ts", "adapters/gitleaks.js"],
 ]);
 
 const mask = mods["rules/mask.js"];
@@ -47,6 +49,8 @@ const code = mods["rules/code.js"];
 const config = mods["rules/config.js"];
 const score = mods["score.js"];
 const npmAudit = mods["adapters/npmAudit.js"];
+const cargoAudit = mods["adapters/cargoAudit.js"];
+const gitleaks = mods["adapters/gitleaks.js"];
 
 test("maskSecret never returns the full secret", () => {
   assert.equal(mask.maskSecret("AKIA1234567890ABCD"), "AKIA…ABCD");
@@ -109,5 +113,21 @@ test("npm audit parser normalizes advisory findings", () => {
   assert.equal(findings[0].category, "dependencies");
   assert.match(findings[0].remediation, /4\.17\.21/);
   assert.equal(findings[0].confidence, "confirmed");
+});
+
+test("cargo audit parser normalizes advisories", () => {
+  const findings = cargoAudit.parseCargoAudit(JSON.stringify({
+    vulnerabilities: { list: [{ advisory: { id: "RUSTSEC-0000-0000", title: "Bad", severity: "high", url: "https://example" }, package: { name: "foo", version: "1.0.0" }, versions: { patched: [">=1.1.0"] } }] }
+  }));
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].file, "Cargo.lock");
+  assert.match(findings[0].remediation, /1\.1\.0/);
+});
+
+test("gitleaks parser masks secrets", () => {
+  const findings = gitleaks.parseGitleaks(JSON.stringify([{ RuleID: "aws", Description: "AWS key", File: "a.txt", StartLine: 2, Secret: "AKIA1234567890ABCD" }]));
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].evidence, "AKIA…ABCD");
+  assert.equal(findings[0].category, "secrets");
 });
 
