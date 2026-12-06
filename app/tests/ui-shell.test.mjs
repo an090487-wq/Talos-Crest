@@ -283,9 +283,9 @@ test("state swaps preserve the editor scroll position", () => {
   assert.match(activate, /view\.setState\(tab\.state\);\s*\n\s*restoreEditorScroll\(scrollTop, tab\);/);
   assert.match(main, /function reconfigureTabThemes[\s\S]{0,500}restoreEditorScroll\(scrollTop, activeTab\)/);
   assert.match(main, /function setWordWrap[\s\S]{0,500}restoreEditorScroll\(scrollTop, activeTab\)/);
-  const setLanguage = main.slice(main.indexOf("async function setLanguage("), main.indexOf("async function loadPath("));
-  assert.match(setLanguage, /const scrollTop = view\.scrollDOM\.scrollTop;/);
-  assert.match(setLanguage, /view\.setState\(target\.state\);\s*\n\s*restoreEditorScroll\(scrollTop, target\);/);
+  const langBlock = main.slice(main.indexOf("async function applyLanguageDescription("), main.indexOf("async function loadPath("));
+  assert.match(langBlock, /const scrollTop = view\.scrollDOM\.scrollTop;/);
+  assert.match(langBlock, /view\.setState\(target\.state\);\s*\n\s*restoreEditorScroll\(scrollTop, target\);/);
 });
 
 test("desktop runs expose a live stdin channel for interactive input", () => {

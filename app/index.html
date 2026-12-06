@@ -1427,6 +1427,19 @@
       </div>
       <div id="sentinel-findings" class="workspace-results" role="listbox" aria-label="Security findings"></div>
     </dialog>
+    <dialog id="set-language-dialog" class="workspace-dialog" aria-label="Set language">
+      <header>
+        <strong>Set language mode</strong>
+        <span class="spacer"></span>
+        <button id="set-language-close" class="mini" aria-label="Close">×</button>
+      </header>
+      <div class="tc-command-search">
+        <span aria-hidden="true">⌘</span>
+        <input id="set-language-input" type="search" placeholder="Language name (e.g. TypeScript, Python, HTML)..." aria-label="Language name" />
+        <button id="set-language-apply" class="accent">Apply</button>
+      </div>
+      <div id="set-language-status" class="workspace-dialog-status" role="status">Choose a language for syntax highlighting and local checks.</div>
+    </dialog>
     <dialog id="goto-line-dialog" class="workspace-dialog" aria-label="Go to Line">
       <form id="goto-line-form" method="dialog">
         <label for="goto-line-input">Go to line (Ctrl+G)</label>

@@ -538,6 +538,7 @@ const SHORTCUTS: Shortcut[] = [
   { id: "edit.comment", label: "Toggle line comment", keys: "Mod+/", group: "Edit", scope: "editor", run: () => void toggleComment(view) },
   { id: "edit.complete", label: "Show completion", keys: "Ctrl+Space", group: "Edit", scope: "editor", run: () => void startCompletion(view) },
   { id: "edit.format", label: "Format document", keys: "Shift+Alt+F", group: "Edit", scope: "editor", run: () => void guard(formatCurrentDocument) },
+  { id: "edit.set-language", label: "Set language mode", keys: "", group: "Edit", run: () => openSetLanguageDialog() },
 
   { id: "navigate.quick-open", label: "Quick Open", keys: "Mod+P", group: "Navigate", run: () => openQuickOpen() },
   { id: "navigate.goto-line", label: "Go to line", keys: "Mod+G", group: "Navigate", scope: "editor", run: () => openGotoLine() },
@@ -2118,10 +2119,9 @@ function switchEditorTab(direction: -1 | 1) {
 }
 
 // ---------- Files ----------
-async function setLanguage(fileName: string) {
+async function applyLanguageDescription(desc: LanguageDescription | null): Promise<void> {
   const target = activeTab;
   if (!target) return;
-  const desc = LanguageDescription.matchFilename(languages, fileNameFromPath(fileName));
   const support = desc ? await desc.load() : [];
   target.state = target.state.update({
     effects: langCompartment.reconfigure(support),
@@ -2143,6 +2143,35 @@ async function setLanguage(fileName: string) {
     scheduleOutline();
     void syncLanguageIntelligence(target.path);
   }
+}
+
+async function setLanguage(fileName: string) {
+  const desc = LanguageDescription.matchFilename(languages, fileNameFromPath(fileName));
+  await applyLanguageDescription(desc ?? null);
+}
+
+async function setLanguageByName(name: string): Promise<boolean> {
+  const query = name.trim().toLowerCase();
+  if (!query) return false;
+  const desc = languages.find((l) =>
+    l.name.toLowerCase() === query ||
+    l.alias.some((a) => a.toLowerCase() === query) ||
+    l.extensions.some((e) => e.toLowerCase() === query.replace(/^\./, ""))
+  ) ?? languages.find((l) => l.name.toLowerCase().includes(query) || l.alias.some((a) => a.toLowerCase().includes(query)));
+  if (!desc) return false;
+  await applyLanguageDescription(desc);
+  return true;
+}
+
+function openSetLanguageDialog(): void {
+  const dialog = $("set-language-dialog") as HTMLDialogElement;
+  const input = $("set-language-input") as HTMLInputElement;
+  const status = $("set-language-status");
+  input.value = currentLanguageName;
+  status.textContent = "Choose a language for syntax highlighting and local checks.";
+  if (!dialog.open) dialog.showModal();
+  input.focus();
+  input.select();
 }
 
 async function loadPath(path: string) {
@@ -3221,7 +3250,28 @@ $("goto-line-form").addEventListener("submit", (event) => {
   view.focus();
 });
 $("references-close").addEventListener("click", () => ($("references-dialog") as HTMLDialogElement).close());
-for (const dialogId of ["goto-line-dialog", "symbol-dialog", "references-dialog"]) {
+$("set-language-close").addEventListener("click", () => ($("set-language-dialog") as HTMLDialogElement).close());
+$("set-language-apply").addEventListener("click", () => {
+  const name = ($("set-language-input") as HTMLInputElement).value;
+  void (async () => {
+    const ok = await setLanguageByName(name);
+    const status = $("set-language-status");
+    if (ok) {
+      status.textContent = `Language set to ${currentLanguageName}.`;
+      ($("set-language-dialog") as HTMLDialogElement).close();
+      view.focus();
+    } else {
+      status.textContent = `No language matched "${name}". Try TypeScript, Python, HTML, JSON, Rust...`;
+    }
+  })();
+});
+$("set-language-input").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") { event.preventDefault(); $("set-language-apply").click(); }
+});
+$("lang").addEventListener("click", openSetLanguageDialog);
+$("lang").title = "Set language mode";
+$("lang").style.cursor = "pointer";
+for (const dialogId of ["goto-line-dialog", "symbol-dialog", "references-dialog", "set-language-dialog"]) {
   $(dialogId).addEventListener("close", () => view.focus());
 }
 $("symbol-search").addEventListener("input", () => {
