@@ -1012,7 +1012,7 @@ dialog#command-palette.tc-command-dialog {
   min-width: 0;
   overflow: hidden;
   color: var(--tc-muted);
-  font: var(--font-xs, 10px) var(--mono-font);
+  font: 11px/1.4 var(--mono-font);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1028,7 +1028,8 @@ dialog#command-palette.tc-command-dialog {
   border-bottom: 1px solid var(--tc-border);
   background: var(--tc-surface);
   color: var(--tc-muted);
-  font-size: var(--font-xs, 10px);
+  font-size: 11px;
+  line-height: 1.4;
 }
 
 .tc-chronicle-stats strong {
@@ -1076,7 +1077,7 @@ dialog#command-palette.tc-command-dialog {
 .tc-chronicle-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 3px;
+  gap: 4px;
   width: 100%;
   padding: 9px 10px;
   border: 1px solid transparent;
@@ -1096,19 +1097,24 @@ dialog#command-palette.tc-command-dialog {
 }
 
 .tc-chronicle-row-title {
-  font-size: var(--font-sm, 11px);
+  font-size: 12px;
   font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
 }
 
 .tc-chronicle-row-meta {
   color: var(--tc-accent);
-  font: var(--font-xs, 10px) var(--mono-font);
+  font: 11px/1.4 var(--mono-font);
 }
 
 .tc-chronicle-row-detail {
   overflow: hidden;
-  color: var(--tc-muted);
-  font-size: var(--font-xs, 10px);
+  /* Secondary, but still readable: small muted text is what made the dialog
+     look "dusty". Keep it subordinate without washing it out. */
+  color: color-mix(in srgb, var(--tc-text) 74%, var(--tc-muted));
+  font-size: 11px;
+  line-height: 1.45;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

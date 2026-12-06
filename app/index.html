@@ -159,7 +159,17 @@
       .cm-content, .cm-gutters { font-family: var(--editor-font); line-height: var(--editor-line-height); }
       .cm-content { padding-top: 10px; }
       .cm-gutters { border-right: 1px solid var(--line) !important; }
-      .cm-focused { outline: none; }
+      /* The editor manages its own caret/selection affordances. Suppress UA and
+         CodeMirror focus rings so typing doesn't paint a blue edge around the
+         content (contenteditable receives :focus-visible in Chromium). */
+      .cm-editor.cm-focused,
+      .cm-focused,
+      .cm-content,
+      .cm-content:focus-visible,
+      .cm-scroller:focus-visible {
+        outline: none !important;
+        box-shadow: none !important;
+      }
       .cm-focused .cm-cursor { border-left-width: 2px; }
       #main.side-pane-open > .side-pane { flex: 0 0 var(--side-pane-size); min-width: 240px; }
       #outline-pane { width: min(340px, 42%); min-width: 220px; border-left: 1px solid var(--line); display: flex; flex-direction: column; background: var(--bg); }
@@ -543,6 +553,8 @@
       #canvas-file { max-width: 320px; overflow: hidden; color: var(--muted); font: var(--font-sm) var(--mono-font); text-overflow: ellipsis; white-space: nowrap; }
       #canvas-header .mini { min-height: 28px; }
       #canvas-body { position: relative; display: grid; flex: 1; grid-template-columns: 72px minmax(0, 1fr) 310px; min-height: 0; }
+      #canvas-body.inspector-closed { grid-template-columns: 72px minmax(0, 1fr); }
+      #canvas-body.inspector-closed #canvas-inspector { display: none; }
       #canvas-tools { display: flex; flex-direction: column; gap: 5px; padding: 8px 6px; border-right: 1px solid var(--line); background: var(--panel); overflow-y: auto; }
       #canvas-tools button { min-height: 40px; padding: 4px; border-color: transparent; color: var(--muted); font: 17px var(--ui-font); transition: background-color .12s ease, border-color .12s ease, color .12s ease; }
       #canvas-tools button:hover { border-color: var(--line); background: var(--surface-raised); color: var(--text); }
@@ -619,6 +631,7 @@
 
       @media (max-width: 900px) {
         #canvas-body { grid-template-columns: 64px minmax(0, 1fr); }
+        #canvas-body.inspector-closed { grid-template-columns: 64px minmax(0, 1fr); }
         #canvas-inspector { display: none; }
         #canvas-inspector.inspector-open { position: absolute; z-index: 10; top: 0; right: 0; bottom: 0; display: flex; width: min(320px, 88vw); box-shadow: -12px 0 28px rgba(0, 0, 0, .35); }
         #canvas-header { flex: 0 0 auto; min-height: 48px; height: auto; flex-wrap: wrap; row-gap: 4px; }
@@ -1546,7 +1559,7 @@
         <button id="canvas-undo" type="button" class="mini" disabled title="Undo (Ctrl+Z)">Undo</button>
         <button id="canvas-redo" type="button" class="mini" disabled title="Redo (Ctrl+Shift+Z)">Redo</button>
         <button id="canvas-compare-toggle" type="button" class="mini" title="Compare with a captured baseline">Compare</button>
-        <button id="canvas-inspector-toggle" type="button" class="mini" title="Show or hide properties">Properties</button>
+        <button id="canvas-inspector-toggle" type="button" class="mini" title="Show or hide properties" aria-pressed="true">Properties</button>
         <button id="canvas-zoom-out" type="button" class="mini" title="Zoom out (Ctrl+-)" aria-label="Zoom out">−</button>
         <button id="canvas-fit" type="button" class="mini" title="Fit image to screen (Ctrl+0)">Fit</button>
         <button id="canvas-zoom-in" type="button" class="mini" title="Zoom in (Ctrl++)" aria-label="Zoom in">+</button>
