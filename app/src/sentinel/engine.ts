@@ -5,6 +5,7 @@ import { scanSecrets } from "./rules/secrets";
 import { scanCode } from "./rules/code";
 import { scanConfig } from "./rules/config";
 import { scanDependencyManifest } from "./rules/deps";
+import { applySuppressions, recordHistory } from "./store";
 
 export interface ScanInput {
   workspaceRoot: string | null;
@@ -98,7 +99,7 @@ export async function runSentinelScan(input: ScanInput): Promise<SentinelReport>
   }
 
   // Deduplicate by id.
-  const deduped = [...new Map(findings.map((f) => [f.id, f])).values()];
+  const deduped = applySuppressions([...new Map(findings.map((f) => [f.id, f])).values()]);
 
   const coverage: SentinelCoverage = {
     filesDiscovered,
@@ -121,5 +122,7 @@ export async function runSentinelScan(input: ScanInput): Promise<SentinelReport>
     timestamp: new Date().toISOString(),
   };
 
-  return { score: computeScore(deduped, coverage), coverage, findings: deduped };
+  const report = { score: computeScore(deduped, coverage), coverage, findings: deduped };
+  recordHistory(report);
+  return report;
 }

@@ -1,11 +1,13 @@
 import { getWindowValue } from "../window-state";
 import { runSentinelScan } from "./engine";
+import { loadHistory, setSuppression } from "./store";
 import type { SentinelFinding, SentinelReport } from "./types";
 
 const $ = (id: string) => document.getElementById(id)!;
+let lastActive = { path: null as string | null, text: null as string | null };
 
 function severityLabel(f: SentinelFinding): string {
-  return `${f.severity.toUpperCase()} · ${f.confidence} · ${f.category}`;
+  return `${f.severity.toUpperCase()} · ${f.confidence} · ${f.category} · ${f.status}`;
 }
 
 function render(report: SentinelReport): void {
@@ -13,10 +15,13 @@ function render(report: SentinelReport): void {
     `Score ${report.score.score}/100 (${report.score.label}). ${report.score.explanation}`;
   const c = report.coverage;
   const cats = Object.entries(c.categories).map(([k, v]) => `${k}: ${v}`).join("; ");
+  const history = loadHistory();
+  const prev = history[1];
+  const delta = prev ? ` Previous scan: ${prev.score}/100 (${prev.at}).` : "";
   $("sentinel-coverage").textContent =
     `Coverage: ${c.filesAnalyzed}/${c.filesDiscovered} analyzed, ${c.filesSkipped} skipped, ${c.filesFailed} failed. ` +
     `Scanners: ${c.scanners.map((s) => `${s.name} [${s.status}${s.version !== "n/a" ? ` ${s.version}` : ""}]`).join(", ")}. ` +
-    `Categories: ${cats}. Limitations: ${c.limitations.join(" ")}`;
+    `Categories: ${cats}. Limitations: ${c.limitations.join(" ")}${delta}`;
   const list = $("sentinel-findings");
   list.replaceChildren();
   if (report.findings.length === 0) {
@@ -32,19 +37,47 @@ function render(report: SentinelReport): void {
     row.setAttribute("role", "option");
     row.tabIndex = 0;
     const loc = f.file ? `${f.file}${f.line ? `:${f.line}` : ""}` : "workspace";
-    row.textContent = `[${severityLabel(f)}] ${f.title} — ${loc}. ${f.message} Fix: ${f.remediation}`;
-    row.title = f.impact;
+    const top = document.createElement("div");
+    top.textContent = `[${severityLabel(f)}] ${f.title} — ${loc}`;
+    const body = document.createElement("div");
+    body.textContent = `${f.message} Impact: ${f.impact} Fix: ${f.remediation}`;
+    body.style.fontSize = "11px";
+    body.style.opacity = "0.9";
+    const actions = document.createElement("div");
+    actions.style.display = "flex";
+    actions.style.gap = "6px";
+    actions.style.marginTop = "6px";
+    const reviewBtn = document.createElement("button");
+    reviewBtn.className = "mini";
+    reviewBtn.textContent = f.status === "reviewed" ? "Unmark reviewed" : "Mark reviewed";
+    reviewBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setSuppression(f, f.status === "reviewed" ? "open" : "reviewed");
+      void runAndRender(lastActive.path, lastActive.text);
+    });
+    const suppressBtn = document.createElement("button");
+    suppressBtn.className = "mini";
+    suppressBtn.textContent = f.status === "suppressed" ? "Unsuppress" : "Suppress";
+    suppressBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setSuppression(f, f.status === "suppressed" ? "open" : "suppressed", "user-suppressed");
+      void runAndRender(lastActive.path, lastActive.text);
+    });
+    actions.append(reviewBtn, suppressBtn);
+    row.append(top, body, actions);
     list.appendChild(row);
   }
 }
 
 export async function openSentinel(activeFile: string | null, activeText: string | null): Promise<void> {
+  lastActive = { path: activeFile, text: activeText };
   const dialog = $("sentinel-dialog") as HTMLDialogElement;
   if (!dialog.open) dialog.showModal();
   await runAndRender(activeFile, activeText);
 }
 
 export async function runAndRender(activeFile: string | null, activeText: string | null): Promise<void> {
+  lastActive = { path: activeFile, text: activeText };
   $("sentinel-summary").textContent = "Scanning (local rules, on-demand)…";
   $("sentinel-coverage").textContent = "";
   $("sentinel-findings").replaceChildren();
