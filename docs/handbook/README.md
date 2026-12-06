@@ -35,7 +35,8 @@ The build runs in three stages:
 | `build/practice_model.py` | Shared schema and renderer for practice entries. |
 | `build/practices_a.py` | Part II: requirements, architecture, reliability. |
 | `build/practices_b.py` | Part II: security, quality, testing. |
-| `build/practices_c.py` | Part II: observability, delivery, operations, evolution. |
+| `build/practices_c.py` | Part II: observability. |
+| `build/practices_d.py` | Part II: delivery, operations, evolution. |
 | `build/appendix_content.py` | Parts III and IV: reference manual, forms, glossary, quick references. |
 
 ## Markup dialect

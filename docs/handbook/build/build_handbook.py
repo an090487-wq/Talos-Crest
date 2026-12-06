@@ -48,6 +48,7 @@ PRACTICE_MODULES = (
     "practices_b",
     "practices_quality",
     "practices_c",
+    "practices_d",
 )
 
 
