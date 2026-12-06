@@ -454,6 +454,16 @@ async function openCanvasUi(path?: string): Promise<void> {
   setActiveNav("canvas");
 }
 
+// Talos Sentinel is local-first and on-demand. It never scans on keystrokes.
+type SentinelUiModule = typeof import("./sentinel/sentinel-ui");
+let sentinelUiModulePromise: Promise<SentinelUiModule> | null = null;
+async function openSentinelUi(): Promise<void> {
+  sentinelUiModulePromise ??= import("./sentinel/sentinel-ui");
+  const module = await sentinelUiModulePromise;
+  module.initSentinel(() => ({ path: currentPath, text: view.state.doc.toString() }));
+  await module.openSentinel(currentPath, view.state.doc.toString());
+}
+
 // Every keyboard shortcut lives here. "editor" entries are installed through
 // CodeMirror's keymap so they can override CodeMirror defaults; "app" entries
 // are handled globally so they work from the outline, dialogs, and toolbars.
@@ -543,6 +553,7 @@ const SHORTCUTS: Shortcut[] = [
   })),
 
   { id: "tools.calc", label: "Open Talos Calc", keys: "Mod+Shift+C", group: "Tools", run: () => void guard(() => openCalcUi()) },
+  { id: "tools.sentinel", label: "Talos Sentinel: security scan", keys: "", group: "Tools", run: () => void guard(openSentinelUi) },
   {
     id: "tools.calc-selection",
     label: "Evaluate selection in Talos Calc",
