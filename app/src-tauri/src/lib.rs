@@ -5642,6 +5642,53 @@ mod tests {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+#[derive(serde::Serialize)]
+struct SentinelFileEntry {
+    path: String,
+    bytes: u64,
+}
+
+#[tauri::command]
+fn sentinel_list_files(
+    root: String,
+    max_files: Option<usize>,
+    max_bytes: Option<u64>,
+) -> Result<Vec<SentinelFileEntry>, String> {
+    let root = PathBuf::from(&root);
+    if !root.is_dir() {
+        return Err("Workspace root is not a directory".to_string());
+    }
+    let max_files = max_files.unwrap_or(400).clamp(1, 2000);
+    let max_bytes = max_bytes.unwrap_or(200_000).clamp(1, 2_000_000);
+    let mut out: Vec<SentinelFileEntry> = Vec::new();
+    let walker = ignore::WalkBuilder::new(&root)
+        .hidden(false)
+        .git_ignore(true)
+        .git_global(true)
+        .git_exclude(true)
+        .follow_links(false)
+        .max_depth(Some(12))
+        .build();
+    for entry in walker {
+        let entry = match entry { Ok(e) => e, Err(_) => continue };
+        let path = entry.path();
+        if !path.is_file() { continue; }
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        let is_text = matches!(ext.as_str(),
+            "js"|"mjs"|"cjs"|"ts"|"mts"|"cts"|"tsx"|"jsx"|"py"|"rs"|"go"|"java"|"php"|"rb"|"cs"|"sql"|
+            "yml"|"yaml"|"toml"|"json"|"md"|"txt"|"sh"|"ps1"|"dockerfile"|"env"|"html"|"css"|"xml"|"ini"|"conf"
+        ) || name == "Dockerfile" || name.starts_with(".env");
+        if !is_text { continue; }
+        let meta = match std::fs::metadata(path) { Ok(m) => m, Err(_) => continue };
+        let bytes = meta.len();
+        if bytes > max_bytes { continue; }
+        out.push(SentinelFileEntry { path: path.to_string_lossy().to_string(), bytes });
+        if out.len() >= max_files { break; }
+    }
+    Ok(out)
+}
+
 pub fn run() {
     // The standalone launcher supplies the WebView2 loader; unpack the bundled
     // registry and language configs before Tauri serves either one.
@@ -5689,6 +5736,7 @@ pub fn run() {
             list_project_directory,
             workspace_entry_metadata,
             search_workspace_text,
+            sentinel_list_files,
             list_recent_workspaces,
             remember_workspace,
             clear_recent_workspaces,
