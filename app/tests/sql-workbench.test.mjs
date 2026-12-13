@@ -16,6 +16,8 @@ const stubs = {
   "@tauri-apps/api/core": { invoke: async () => { throw new Error("stubbed"); } },
   "@tauri-apps/plugin-dialog": { open: async () => null, save: async () => null },
   "./ui/dialogs": { openModalDialog: () => null },
+  "./platform": { writeBytes: async () => undefined },
+  "./window-state": { getWindowValue: () => null, setWindowValue: () => undefined },
 };
 new Function("require", "module", "exports", compiled)(
   (specifier) => {
@@ -25,7 +27,7 @@ new Function("require", "module", "exports", compiled)(
   moduleRecord,
   moduleRecord.exports
 );
-const { formatSqlValue, parseCellValue } = moduleRecord.exports;
+const { formatSqlValue, parseCellValue, filterSqlRows, sortSqlRows, sqlRowsToCsv, sqlRowsToJson } = moduleRecord.exports;
 
 test("cell formatting covers null, numbers, text, and blobs", () => {
   assert.equal(formatSqlValue(null), "");
@@ -57,4 +59,20 @@ test("workbench is wired into the rail, palette, and Rust sql commands", async (
     assert.match(source, new RegExp(`invoke[^"]*"${command}"|invoke<[^>]+>\\("${command}"`), `${command} called from the workbench`);
     assert.match(rust, new RegExp(`sqlwork::${command}`), `${command} registered in Rust`);
   }
+});
+
+test("grid rows filter and sort client-side", () => {
+  const rows = [["Asha", 91.5], ["Ravi", 72], ["Meera", null]];
+  assert.deepEqual(filterSqlRows(rows, "rav"), [["Ravi", 72]]);
+  assert.equal(filterSqlRows(rows, "").length, 3);
+  assert.deepEqual(sortSqlRows(rows, 1, 1).map((r) => r[0]), ["Ravi", "Asha", "Meera"]);
+  assert.deepEqual(sortSqlRows(rows, 1, -1).map((r) => r[0]), ["Asha", "Ravi", "Meera"]);
+  assert.deepEqual(sortSqlRows(rows, 0, 1).map((r) => r[0]), ["Asha", "Meera", "Ravi"]);
+});
+
+test("grid exports escape CSV and shape JSON rows", () => {
+  const csv = sqlRowsToCsv(["name", "note"], [["Asha", 'said "hi", then left'], ["Ravi", null]]);
+  assert.equal(csv, 'name,note\nAsha,"said ""hi"", then left"\nRavi,');
+  const json = JSON.parse(sqlRowsToJson(["id", "name"], [[1, "Asha"]]));
+  assert.deepEqual(json, [{ id: 1, name: "Asha" }]);
 });

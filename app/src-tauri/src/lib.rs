@@ -2472,6 +2472,24 @@ struct ProjectCommandResult {
     code: i32,
 }
 
+/// Resolves an allowlisted project program: wrapper scripts (`./gradlew`,
+/// `./mvnw`) come from the project root itself, everything else from PATH.
+fn resolve_project_program(root: &Path, program: &str) -> Result<PathBuf, String> {
+    for wrapper in ["gradlew", "mvnw"] {
+        if program == wrapper || program == format!("./{wrapper}") {
+            let candidate = root.join(wrapper);
+            return if candidate.is_file() {
+                Ok(candidate)
+            } else {
+                Err(format!("'./{wrapper}' was not found in the project root"))
+            };
+        }
+    }
+    find_on_path(program)
+        .or_else(|| find_on_path(&format!("{program}.exe")))
+        .ok_or_else(|| format!("'{program}' was not found in PATH"))
+}
+
 /// Runs a detected project build/test command (cargo, npm scripts, go, make,
 /// pytest, …) in the workspace root with the same bounded capture as
 /// single-file builds. The program is allowlisted and resolved on PATH;
@@ -2485,6 +2503,7 @@ async fn run_project_command(
     tauri::async_runtime::spawn_blocking(move || {
         const ALLOWED_PROGRAMS: &[&str] = &[
             "cargo", "npm", "pnpm", "yarn", "go", "make", "python3", "python", "pytest",
+            "mvn", "gradle", "./gradlew", "./mvnw",
         ];
         if !ALLOWED_PROGRAMS.contains(&program.as_str()) {
             return Err(format!("program '{program}' is not an allowed project command"));
@@ -2493,9 +2512,7 @@ async fn run_project_command(
             return Err("invalid project command arguments".into());
         }
         let root_path = canonical_project_root(&root)?;
-        let resolved = find_on_path(&program)
-            .or_else(|| find_on_path(&format!("{program}.exe")))
-            .ok_or_else(|| format!("'{program}' was not found in PATH"))?;
+        let resolved = resolve_project_program(&root_path, &program)?;
         let mut command = Command::new(resolved);
         command.args(&args).current_dir(&root_path);
         let out = run_captured_bounded(command, std::time::Duration::from_secs(300))
@@ -6826,6 +6843,28 @@ mod tests {
     }
 
     #[test]
+    fn resolve_project_program_prefers_project_wrappers() {
+        let root = std::env::temp_dir().join(format!(
+            "talos-projprog-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let missing = resolve_project_program(&root, "./gradlew").expect_err("missing wrapper");
+        assert!(missing.contains("project root"), "unexpected: {missing}");
+        fs::write(root.join("gradlew"), "#!/bin/sh\n").unwrap();
+        assert_eq!(
+            resolve_project_program(&root, "./gradlew").unwrap(),
+            root.join("gradlew")
+        );
+        assert!(resolve_project_program(&root, "talos-no-such-tool-xyz").is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn command_on_path_only_allows_known_ai_clis() {
         assert!(!command_on_path(String::new()));
         assert!(!command_on_path("definitely-not-an-allowed-tool-xyz".into()));
@@ -7217,6 +7256,18 @@ pub fn run() {
             if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
                 arm_close_watchdog();
             }
+        })
+        .setup(|app| {
+            // The window starts hidden (shown by the webview on its first
+            // painted frames); this fallback guarantees it can never stay
+            // invisible if the renderer stalls before showing itself.
+            if let Some(window) = app.get_webview_window("main") {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(4));
+                    let _ = window.show();
+                });
+            }
+            Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building Talos")

@@ -82,7 +82,10 @@
       *::-webkit-scrollbar-thumb:hover { background: var(--accent); background-clip: padding-box; }
       ::selection { background: color-mix(in srgb, var(--accent) 28%, transparent); color: var(--text); }
       html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font: var(--font-size)/1.45 var(--ui-font); }
-      #app { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+      @keyframes talos-window-in { from { opacity: 0; } to { opacity: 1; } }
+      @keyframes talos-dialog-in { from { opacity: 0; transform: translateY(4px) scale(.995); } to { opacity: 1; transform: none; } }
+      #app { display: flex; flex-direction: column; height: 100vh; height: 100dvh; animation: talos-window-in .28s ease-out; }
+      dialog.workspace-dialog { animation: talos-dialog-in .16s ease-out; }
       .hidden { display: none !important; }
       #btn-toolbar-overflow { display: inline-flex; }
       .toolbar-overflow-menu { position: fixed; z-index: 70; display: flex; flex-direction: column; gap: 2px; width: min(240px, calc(100vw - 16px)); padding: 5px; background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--radius-md); box-shadow: var(--shadow-md); }
@@ -1564,6 +1567,28 @@
       <div id="references-status" class="workspace-dialog-status" role="status">No references.</div>
       <div id="references-results" class="workspace-results" role="listbox" aria-label="Reference locations"></div>
     </dialog>
+    <dialog id="workspace-symbols-dialog" class="workspace-dialog" aria-label="Go to symbol in workspace">
+      <header>
+        <strong>Go to Symbol in Workspace</strong>
+        <span class="spacer"></span>
+        <button id="workspace-symbols-close" class="mini" aria-label="Close symbol search">×</button>
+      </header>
+      <div class="tc-command-search">
+        <span aria-hidden="true">⌕</span>
+        <input id="workspace-symbols-query" type="search" placeholder="Type a symbol name…" aria-label="Workspace symbol query" autocomplete="off" spellcheck="false" />
+      </div>
+      <div id="workspace-symbols-status" class="workspace-dialog-status" role="status">Type at least 2 characters.</div>
+      <div id="workspace-symbols-results" class="workspace-results" role="listbox" aria-label="Workspace symbols"></div>
+    </dialog>
+    <dialog id="code-actions-dialog" class="workspace-dialog" aria-label="Quick fix">
+      <header>
+        <strong>Quick Fix</strong>
+        <span class="spacer"></span>
+        <button id="code-actions-close" class="mini" aria-label="Close quick fix">×</button>
+      </header>
+      <div id="code-actions-status" class="workspace-dialog-status" role="status">No actions.</div>
+      <div id="code-actions-results" class="workspace-results" role="listbox" aria-label="Code actions"></div>
+    </dialog>
     <dialog id="sentinel-dialog" class="workspace-dialog" aria-label="Talos Sentinel">
       <header>
         <strong>Talos Sentinel</strong>
@@ -2088,17 +2113,28 @@
       <div class="sql-main">
         <aside class="sql-schema-pane">
           <div id="sql-tables" class="sql-tables"></div>
+          <h4 class="sql-pane-title">History</h4>
+          <div id="sql-history" class="sql-history"></div>
         </aside>
         <section class="sql-work-pane">
           <label class="sr-only" for="sql-editor">SQL query editor</label>
           <textarea id="sql-editor" rows="4" spellcheck="false" placeholder="SELECT * FROM students;  (Ctrl+Enter runs)"></textarea>
           <div class="sql-query-bar">
             <button id="sql-run" class="accent" title="Run the SQL (Ctrl+Enter)">▶ Run SQL</button>
+            <button id="sql-explain" class="mini" title="Explain the query plan for the current statement">Explain</button>
             <span id="sql-status" class="sql-status" role="status">Open or create a SQLite database to begin.</span>
             <span class="spacer"></span>
             <span id="sql-row-actions" class="hidden">
               <button id="sql-insert-row" class="mini" title="Insert a row with column defaults">+ Row</button>
             </span>
+          </div>
+          <div class="sql-grid-tools">
+            <input id="sql-filter" type="search" placeholder="Filter shown rows…" aria-label="Filter shown rows" />
+            <button id="sql-export-csv" class="mini" title="Export the current grid (after filter/sort) as CSV">Export CSV</button>
+            <button id="sql-export-json" class="mini" title="Export the current grid (after filter/sort) as JSON">Export JSON</button>
+            <button id="sql-chart" class="mini" aria-pressed="false" title="Bar chart of the first numeric column">Chart</button>
+            <span class="spacer"></span>
+            <span id="sql-grid-count" class="muted"></span>
           </div>
           <div id="sql-grid-wrap" class="sql-grid-wrap"></div>
         </section>

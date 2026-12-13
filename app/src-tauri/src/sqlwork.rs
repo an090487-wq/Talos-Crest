@@ -24,11 +24,20 @@ pub struct SqlColumn {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SqlForeignKey {
+    pub column: String,
+    pub references_table: String,
+    pub references_column: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SqlTable {
     pub name: String,
     pub kind: String,
     pub columns: Vec<SqlColumn>,
     pub row_count: i64,
+    pub foreign_keys: Vec<SqlForeignKey>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -140,11 +149,28 @@ fn schema_of(conn: &Connection) -> Result<SqlSchema, String> {
             })
             .unwrap_or(-1);
 
+        let mut fk_stmt = conn
+            .prepare(&format!("PRAGMA foreign_key_list({})", quote_ident(&name)))
+            .map_err(|error| format!("could not read foreign keys of {name}: {error}"))?;
+        let foreign_keys: Vec<SqlForeignKey> = fk_stmt
+            .query_map([], |row| {
+                Ok(SqlForeignKey {
+                    column: row.get(3)?,
+                    references_table: row.get(2)?,
+                    references_column: row.get::<_, String>(4).unwrap_or_default(),
+                })
+            })
+            .map_err(|error| error.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("could not read foreign keys of {name}: {error}"))?;
+        drop(fk_stmt);
+
         tables.push(SqlTable {
             name,
             kind,
             columns,
             row_count,
+            foreign_keys,
         });
     }
     Ok(SqlSchema { tables })
@@ -621,6 +647,29 @@ mod tests {
         assert_eq!(deleted, 1);
 
         let _ = std::fs::remove_file(&path);
+        });
+    }
+
+    #[test]
+    fn schema_reports_foreign_keys() {
+        run(async {
+            let (path, db) = temp_db("fk");
+            let _ = sql_create(db.clone()).await.unwrap();
+            sql_query(
+                db.clone(),
+                "CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT);\
+                 CREATE TABLE books (id INTEGER PRIMARY KEY, author_id INTEGER REFERENCES authors(id), title TEXT);"
+                    .to_string(),
+            )
+            .await
+            .unwrap();
+            let schema = sql_open(db.clone()).await.unwrap();
+            let books = schema.tables.iter().find(|t| t.name == "books").expect("books table");
+            assert_eq!(books.foreign_keys.len(), 1);
+            assert_eq!(books.foreign_keys[0].column, "author_id");
+            assert_eq!(books.foreign_keys[0].references_table, "authors");
+            assert_eq!(books.foreign_keys[0].references_column, "id");
+            let _ = std::fs::remove_file(&path);
         });
     }
 

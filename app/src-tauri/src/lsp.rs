@@ -44,6 +44,9 @@ mod desktop {
         pub available: bool,
         /// Extra environment for managed installs (e.g. PYTHONPATH).
         pub env: Vec<(String, String)>,
+        /// `tsserver.js` path for managed TypeScript installs, passed to
+        /// the server as `initializationOptions.tsserver.path`.
+        pub tsserver_path: Option<String>,
     }
 
     #[derive(Clone, Serialize)]
@@ -107,7 +110,7 @@ mod desktop {
         language_id: &str,
         node: Option<&Path>,
         python: Option<&Path>,
-    ) -> Option<(PathBuf, Vec<String>, Vec<(String, String)>)> {
+    ) -> Option<(PathBuf, Vec<String>, Vec<(String, String)>, Option<String>)> {
         match language_id {
             "typescript" | "javascript" => {
                 let node = node?;
@@ -116,11 +119,17 @@ mod desktop {
                     .join("typescript-language-server")
                     .join("lib")
                     .join("cli.mjs");
-                if entry.is_file() {
+                let tsserver = dir
+                    .join("node_modules")
+                    .join("typescript")
+                    .join("lib")
+                    .join("tsserver.js");
+                if entry.is_file() && tsserver.is_file() {
                     Some((
                         node.to_path_buf(),
                         vec![entry.to_string_lossy().into_owned(), "--stdio".to_string()],
                         Vec::new(),
+                        Some(tsserver.to_string_lossy().into_owned()),
                     ))
                 } else {
                     None
@@ -139,6 +148,7 @@ mod desktop {
                         python.to_path_buf(),
                         vec!["-m".to_string(), "pylsp".to_string()],
                         vec![("PYTHONPATH".to_string(), value)],
+                        None,
                     ))
                 } else {
                     None
@@ -148,10 +158,24 @@ mod desktop {
         }
     }
 
+    /// Locates a classic `tsserver.js` sitting next to a system
+    /// typescript-language-server install (global npm layouts).
+    pub(crate) fn sibling_tsserver_path(program: &Path) -> Option<String> {
+        let bin_dir = program.parent()?;
+        [
+            bin_dir.join("..").join("lib").join("node_modules").join("typescript").join("lib").join("tsserver.js"),
+            bin_dir.join("..").join("node_modules").join("typescript").join("lib").join("tsserver.js"),
+            bin_dir.join("node_modules").join("typescript").join("lib").join("tsserver.js"),
+        ]
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+        .map(|candidate| candidate.to_string_lossy().into_owned())
+    }
+
     fn managed_server_entry(
         app: &tauri::AppHandle,
         language: &talos_core::language::Language,
-    ) -> Option<(PathBuf, Vec<String>, Vec<(String, String)>)> {
+    ) -> Option<(PathBuf, Vec<String>, Vec<(String, String)>, Option<String>)> {
         let dir = managed_lsp_dir(app, &language.id).ok()?;
         let node = crate::find_on_path("node");
         let python = crate::find_on_path("python3").or_else(|| crate::find_on_path("python"));
@@ -218,25 +242,36 @@ mod desktop {
         let language =
             crate::resolve_language_for_path(resources.as_deref(), Path::new(&path)).ok()?;
         let config = language.lsp.as_ref()?;
-        if server_program(&config.command).is_none() {
-            if let Some((program, args, env)) = managed_server_entry(&app, &language) {
-                return Some(LspServerInfo {
-                    language_id: language.id.clone(),
-                    language_name: language.name.clone(),
-                    command: program.to_string_lossy().into_owned(),
-                    args,
-                    available: true,
-                    env,
-                });
-            }
+        if let Some(program) = server_program(&config.command) {
+            return Some(LspServerInfo {
+                language_id: language.id.clone(),
+                language_name: language.name.clone(),
+                command: config.command.clone(),
+                args: config.args.clone(),
+                available: true,
+                env: Vec::new(),
+                tsserver_path: sibling_tsserver_path(&program),
+            });
+        }
+        if let Some((program, args, env, tsserver_path)) = managed_server_entry(&app, &language) {
+            return Some(LspServerInfo {
+                language_id: language.id.clone(),
+                language_name: language.name.clone(),
+                command: program.to_string_lossy().into_owned(),
+                args,
+                available: true,
+                env,
+                tsserver_path,
+            });
         }
         Some(LspServerInfo {
             language_id: language.id.clone(),
             language_name: language.name.clone(),
             command: config.command.clone(),
             args: config.args.clone(),
-            available: server_program(&config.command).is_some(),
+            available: false,
             env: Vec::new(),
+            tsserver_path: None,
         })
     }
 
@@ -256,8 +291,8 @@ mod desktop {
                 language.name
             )
         })?;
-        let (program, args, envs) = match server_program(&config.command) {
-            Some(program) => (program, config.args.clone(), Vec::new()),
+        let (program, args, envs, _) = match server_program(&config.command) {
+            Some(program) => (program, config.args.clone(), Vec::new(), None),
             None => managed_server_entry(&app, &language).ok_or_else(|| {
                 format!(
                     "{} language server '{}' is not installed on this machine.",
@@ -403,7 +438,11 @@ mod desktop {
                 language.name
             )
         })?;
-        let info = |command: String, args: Vec<String>, env: Vec<(String, String)>, available: bool| {
+        let info = |command: String,
+                    args: Vec<String>,
+                    env: Vec<(String, String)>,
+                    tsserver_path: Option<String>,
+                    available: bool| {
             LspServerInfo {
                 language_id: language.id.clone(),
                 language_name: language.name.clone(),
@@ -411,13 +450,14 @@ mod desktop {
                 args,
                 available,
                 env,
+                tsserver_path,
             }
         };
         if server_program(&config.command).is_some() {
-            return Ok(info(config.command.clone(), config.args.clone(), Vec::new(), true));
+            return Ok(info(config.command.clone(), config.args.clone(), Vec::new(), None, true));
         }
-        if let Some((program, args, env)) = managed_server_entry(app, &language) {
-            return Ok(info(program.to_string_lossy().into_owned(), args, env, true));
+        if let Some((program, args, env, tsserver_path)) = managed_server_entry(app, &language) {
+            return Ok(info(program.to_string_lossy().into_owned(), args, env, tsserver_path, true));
         }
         let dir = managed_lsp_dir(app, &language.id)?;
         std::fs::create_dir_all(&dir)
@@ -450,7 +490,9 @@ mod desktop {
                     "--no-audit",
                     "--no-fund",
                     "typescript-language-server",
-                    "typescript",
+                    // Pinned to classic TypeScript: v7 is the native port
+                    // without lib/tsserver.js, which the server drives.
+                    "typescript@5",
                 ]);
                 run_lsp_install(command, "npm")?;
             }
@@ -481,8 +523,8 @@ mod desktop {
             }
         }
         match managed_server_entry(app, &language) {
-            Some((program, args, env)) => {
-                Ok(info(program.to_string_lossy().into_owned(), args, env, true))
+            Some((program, args, env, tsserver_path)) => {
+                Ok(info(program.to_string_lossy().into_owned(), args, env, tsserver_path, true))
             }
             None => Err(format!(
                 "{} language server installed but its entry point was not found under {}.",
@@ -567,7 +609,8 @@ mod desktop {
             assert!(managed_entry_for(&dir, "python", None, Some(&python)).is_none());
             assert!(managed_entry_for(&dir, "rust", Some(&node), Some(&python)).is_none());
 
-            // TypeScript entry appears after install.
+            // TypeScript entry appears after install (cli.mjs alone is not
+            // enough: classic tsserver.js must also be present).
             let entry = dir
                 .join("node_modules")
                 .join("typescript-language-server")
@@ -575,10 +618,22 @@ mod desktop {
                 .join("cli.mjs");
             std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
             std::fs::write(&entry, "").unwrap();
+            assert!(
+                managed_entry_for(&dir, "javascript", Some(&node), None).is_none(),
+                "cli.mjs without tsserver.js must not resolve"
+            );
+            let tsserver = dir
+                .join("node_modules")
+                .join("typescript")
+                .join("lib")
+                .join("tsserver.js");
+            std::fs::create_dir_all(tsserver.parent().unwrap()).unwrap();
+            std::fs::write(&tsserver, "").unwrap();
             let resolved = managed_entry_for(&dir, "javascript", Some(&node), None).expect("ts entry");
             assert_eq!(resolved.0, node);
             assert_eq!(resolved.1[0], entry.to_string_lossy());
             assert_eq!(resolved.1[1], "--stdio");
+            assert_eq!(resolved.3.as_deref(), Some(tsserver.to_string_lossy().as_ref()));
 
             // Python entry via package directory + PYTHONPATH env.
             std::fs::create_dir_all(dir.join("pylsp")).unwrap();
@@ -617,6 +672,7 @@ mod android {
         pub args: Vec<String>,
         pub available: bool,
         pub env: Vec<(String, String)>,
+        pub tsserver_path: Option<String>,
     }
 
     #[tauri::command]

@@ -97,13 +97,22 @@ import {
   lspHoverExtension,
   lspIsActive,
   lspPositionToOffset,
+  lspCodeActions,
+  lspCodeActionsAvailable,
+  lspExecuteCommand,
   lspRenameSymbol,
+  lspWorkspaceSymbols,
+  lspWorkspaceSymbolsAvailable,
+  normalizeWorkspaceEdit,
   lspStatusText,
   setLspDefinitionHandler,
   setLspNotifier,
   setLspStatusListener,
   type LspPosition,
   type LspLocation,
+  type LspRange,
+  type LspWorkspaceSymbol,
+  type LspCodeAction,
 } from "./lsp";
 import { openBinaryUi } from "./binary-preview";
 import { openErrorRulesDialog } from "./error-rules-ui";
@@ -615,9 +624,11 @@ const SHORTCUTS: Shortcut[] = [
   { id: "navigate.quick-open", label: "Quick Open", keys: "Mod+P", group: "Navigate", run: () => openQuickOpen() },
   { id: "navigate.goto-line", label: "Go to line", keys: "Mod+G", group: "Navigate", scope: "editor", run: () => openGotoLine() },
   { id: "navigate.goto-symbol", label: "Go to symbol", keys: "Mod+Shift+O", group: "Navigate", run: () => openGotoSymbol() },
+  { id: "navigate.workspace-symbol", label: "Go to symbol in workspace", keys: "Mod+T", group: "Navigate", run: () => openWorkspaceSymbols() },
   { id: "navigate.definition", label: "Go to definition", keys: "F12", group: "Navigate", scope: "editor", run: () => void goToDefinitionAtCursor() },
   { id: "navigate.references", label: "Find references", keys: "Shift+F12", group: "Navigate", scope: "editor", run: () => void guard(findReferencesAtCursor) },
   { id: "edit.rename-symbol", label: "Rename symbol", keys: "F2", group: "Edit", scope: "editor", run: () => void guard(renameSymbolAtCursor) },
+  { id: "edit.quick-fix", label: "Quick fix / code actions", keys: "Mod+.", group: "Edit", scope: "editor", run: () => void guard(showCodeActions) },
 
   { id: "view.command-palette", label: "Command palette", keys: "Mod+K", group: "View", run: () => openCommandPalette() },
   { id: "view.terminal", label: "Focus integrated terminal", keys: "Mod+`", group: "View", run: () => openTerminalUi() },
@@ -764,6 +775,22 @@ paletteCommands.push(
     keys: "",
     description: "Open a second editor pane beside the first (another tab, switchable from its dropdown)",
     run: () => void guard(() => toggleSplitEditor()),
+  },
+  {
+    id: "navigate.workspace-symbol",
+    label: "Go to Symbol in Workspace",
+    category: "Navigate",
+    keys: "",
+    description: "Search symbols across the whole project via the language server",
+    run: () => openWorkspaceSymbols(),
+  },
+  {
+    id: "edit.quick-fix",
+    label: "Quick Fix",
+    category: "Edit",
+    keys: "",
+    description: "Show language-server quick fixes and refactorings at the cursor",
+    run: () => void guard(showCodeActions),
   },
 );
 
@@ -3905,6 +3932,79 @@ function showReferencesDialog(locations: LspLocation[]): void {
   if (!dialog.open) dialog.showModal();
 }
 
+let workspaceSymbolRows: LspWorkspaceSymbol[] = [];
+let workspaceSymbolActive = 0;
+let workspaceSymbolStatus = "";
+let workspaceSymbolGeneration = 0;
+let workspaceSymbolTimer = 0;
+
+function renderWorkspaceSymbols(): void {
+  const list = $("workspace-symbols-results");
+  const status = $("workspace-symbols-status");
+  status.textContent = workspaceSymbolStatus;
+  list.replaceChildren();
+  workspaceSymbolRows.forEach((symbol, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "workspace-result" + (index === workspaceSymbolActive ? " active" : "");
+    button.setAttribute("role", "option");
+    button.setAttribute("aria-selected", String(index === workspaceSymbolActive));
+    const line = symbol.range.start.line + 1;
+    button.textContent = `${symbol.name} — ${symbol.kind} · ${symbol.path}:${line}`;
+    button.title = `${symbol.path}:${line}`;
+    button.addEventListener("click", () => void activateWorkspaceSymbol(index));
+    list.appendChild(button);
+  });
+}
+
+async function activateWorkspaceSymbol(index: number): Promise<void> {
+  const symbol = workspaceSymbolRows[index];
+  if (!symbol) return;
+  ($("workspace-symbols-dialog") as HTMLDialogElement).close();
+  await openDefinitionAt(symbol.path, symbol.range.start);
+}
+
+async function queryWorkspaceSymbols(query: string): Promise<void> {
+  const generation = ++workspaceSymbolGeneration;
+  if (query.trim().length < 2) {
+    workspaceSymbolRows = [];
+    workspaceSymbolActive = 0;
+    workspaceSymbolStatus = "Type at least 2 characters to search the whole project.";
+    renderWorkspaceSymbols();
+    return;
+  }
+  workspaceSymbolStatus = "Searching…";
+  renderWorkspaceSymbols();
+  const results = await lspWorkspaceSymbols(query.trim());
+  if (generation !== workspaceSymbolGeneration) return;
+  workspaceSymbolRows = results;
+  workspaceSymbolActive = 0;
+  workspaceSymbolStatus = results.length
+    ? `${results.length} symbol${results.length === 1 ? "" : "s"} matching “${query.trim()}” — ↑↓ to move, Enter to open.`
+    : `No symbols matching “${query.trim()}”.`;
+  renderWorkspaceSymbols();
+}
+
+function openWorkspaceSymbols(): void {
+  if (!lspIsActive()) {
+    say("Workspace symbol search needs a language server — open a supported file first.");
+    return;
+  }
+  if (!lspWorkspaceSymbolsAvailable()) {
+    say("The active language server does not offer workspace symbols for this file. (Ctrl+Shift+O still searches this file.)");
+    return;
+  }
+  const dialog = $("workspace-symbols-dialog") as HTMLDialogElement;
+  const input = $("workspace-symbols-query") as HTMLInputElement;
+  input.value = "";
+  workspaceSymbolRows = [];
+  workspaceSymbolActive = 0;
+  workspaceSymbolStatus = "Type at least 2 characters to search the whole project.";
+  renderWorkspaceSymbols();
+  if (!dialog.open) dialog.showModal();
+  input.focus();
+}
+
 async function findReferencesAtCursor(): Promise<void> {
   const locations = await lspFindReferences(view);
   if (!locations.length) return;
@@ -3972,11 +4072,30 @@ async function renameSymbolAtCursor(): Promise<void> {
   if (!newName || newName === current) return;
   const changes = await lspRenameSymbol(view, newName);
   if (!changes) return;
+  const result = applyLspEditChanges(changes);
+  if (result.otherFiles > 0) {
+    say(
+      `Renamed in the active file. ${result.otherFiles} other file(s) also contain edits; cross-file apply is not automatic yet.`,
+    );
+  } else {
+    say(`Renamed symbol to "${newName}".`);
+  }
+}
+
+/**
+ * Applies the current-file portion of a server WorkspaceEdit. Cross-file
+ * edits are reported, not applied (same limitation rename has always had).
+ */
+function applyLspEditChanges(
+  changes: { path: string; edits: { range: LspRange; newText: string }[] }[],
+): { applied: boolean; otherFiles: number } {
   const activePath = currentPath;
   const currentFileChange = activePath
     ? changes.find((entry) => sameWorkspaceRoot(entry.path, activePath))
     : null;
-  const otherFiles = changes.filter((entry) => !currentFileChange || !sameWorkspaceRoot(entry.path, currentFileChange.path));
+  const otherFiles = changes.filter(
+    (entry) => !currentFileChange || !sameWorkspaceRoot(entry.path, currentFileChange.path),
+  );
   if (currentFileChange) {
     const doc = view.state.doc;
     const mapped = currentFileChange.edits
@@ -3989,13 +4108,63 @@ async function renameSymbolAtCursor(): Promise<void> {
     view.dispatch({ changes: mapped });
     scheduleLspSync();
   }
-  if (otherFiles.length > 0) {
-    say(
-      `Renamed in the active file. ${otherFiles.length} other file(s) also contain edits; cross-file apply is not automatic yet.`,
-    );
-  } else {
-    say(`Renamed symbol to "${newName}".`);
+  return { applied: Boolean(currentFileChange), otherFiles: otherFiles.length };
+}
+
+async function applyCodeAction(action: LspCodeAction): Promise<void> {
+  const dialog = $("code-actions-dialog") as HTMLDialogElement;
+  if (dialog.open) dialog.close();
+  if (action.edit?.length) {
+    const result = applyLspEditChanges(action.edit);
+    say(result.otherFiles > 0
+      ? `Applied “${action.title}”. ${result.otherFiles} other file(s) were not edited (cross-file apply is not automatic yet).`
+      : `Applied “${action.title}”.`);
+    return;
   }
+  if (action.command) {
+    const result = await lspExecuteCommand(action.command.command, action.command.arguments);
+    const edits = normalizeWorkspaceEdit(result);
+    if (edits.length) {
+      const applied = applyLspEditChanges(edits);
+      say(applied.otherFiles > 0
+        ? `Applied “${action.title}”. ${applied.otherFiles} other file(s) were not edited (cross-file apply is not automatic yet).`
+        : `Applied “${action.title}”.`);
+    } else {
+      say(`Ran “${action.title}”.`);
+    }
+  }
+}
+
+async function showCodeActions(): Promise<void> {
+  if (!lspIsActive()) {
+    say("Quick fix needs a language server — open a supported file first.");
+    return;
+  }
+  if (!lspCodeActionsAvailable()) {
+    say("The active language server offers no quick fixes here.");
+    return;
+  }
+  const actions = await lspCodeActions(view);
+  const dialog = $("code-actions-dialog") as HTMLDialogElement;
+  const status = $("code-actions-status");
+  const list = $("code-actions-results");
+  list.replaceChildren();
+  if (!actions.length) {
+    say("No quick fixes available at the cursor.");
+    return;
+  }
+  status.textContent = `${actions.length} action${actions.length === 1 ? "" : "s"} available.`;
+  for (const action of actions) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "workspace-result";
+    const kindLabel = action.kind.replace(/^quickfix.*/, "Quick fix").replace(/^refactor.*/, "Refactor").replace(/^source.*/, "Source");
+    button.textContent = action.kind ? `${action.title} — ${kindLabel}` : action.title;
+    button.title = action.title;
+    button.addEventListener("click", () => void guard(() => applyCodeAction(action)));
+    list.appendChild(button);
+  }
+  if (!dialog.open) dialog.showModal();
 }
 
 // Snippet packs are installed from the extension market and offered while
@@ -4338,6 +4507,26 @@ $("goto-line-form").addEventListener("submit", (event) => {
   view.focus();
 });
 $("references-close").addEventListener("click", () => ($("references-dialog") as HTMLDialogElement).close());
+$("workspace-symbols-close").addEventListener("click", () => ($("workspace-symbols-dialog") as HTMLDialogElement).close());
+$("code-actions-close").addEventListener("click", () => ($("code-actions-dialog") as HTMLDialogElement).close());
+const workspaceSymbolInput = $("workspace-symbols-query") as HTMLInputElement;
+workspaceSymbolInput.addEventListener("input", () => {
+  window.clearTimeout(workspaceSymbolTimer);
+  const query = workspaceSymbolInput.value;
+  workspaceSymbolTimer = window.setTimeout(() => void queryWorkspaceSymbols(query), 250);
+});
+workspaceSymbolInput.addEventListener("keydown", (event) => {
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    if (!workspaceSymbolRows.length) return;
+    const delta = event.key === "ArrowDown" ? 1 : -1;
+    workspaceSymbolActive = Math.max(0, Math.min(workspaceSymbolRows.length - 1, workspaceSymbolActive + delta));
+    renderWorkspaceSymbols();
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    void activateWorkspaceSymbol(workspaceSymbolActive);
+  }
+});
 $("set-language-close").addEventListener("click", () => ($("set-language-dialog") as HTMLDialogElement).close());
 $("set-language-apply").addEventListener("click", () => {
   const name = ($("set-language-input") as HTMLInputElement).value;
@@ -4359,7 +4548,7 @@ $("set-language-input").addEventListener("keydown", (event) => {
 $("lang").addEventListener("click", openSetLanguageDialog);
 $("lang").title = "Set language mode";
 $("lang").style.cursor = "pointer";
-for (const dialogId of ["goto-line-dialog", "symbol-dialog", "references-dialog", "set-language-dialog"]) {
+for (const dialogId of ["goto-line-dialog", "symbol-dialog", "references-dialog", "workspace-symbols-dialog", "code-actions-dialog", "set-language-dialog"]) {
   $(dialogId).addEventListener("close", () => view.focus());
 }
 $("symbol-search").addEventListener("input", () => {
@@ -4474,6 +4663,13 @@ async function refreshProjectButtons() {
       } else if (names.has("Makefile")) {
         projectCommands.build = ["make", []];
         projectCommands.test = ["make", ["test"]];
+      } else if (names.has("pom.xml")) {
+        projectCommands.build = ["mvn", ["package"]];
+        projectCommands.test = ["mvn", ["test"]];
+      } else if (names.has("build.gradle") || names.has("build.gradle.kts")) {
+        const gradle = names.has("gradlew") ? "./gradlew" : "gradle";
+        projectCommands.build = [gradle, ["build"]];
+        projectCommands.test = [gradle, ["test"]];
       } else if (names.has("pyproject.toml") || names.has("requirements.txt") || names.has("setup.py")) {
         projectCommands.test = ["python3", ["-m", "pytest", "-q"]];
       }
@@ -4894,6 +5090,12 @@ initAiPasteUi({ insert: insertPastedCode });
 initSqlWorkbench();
 initMinimap();
 renderMeter(measure([], 1));
+// The window starts hidden and is shown on the first painted frames, so
+// opening feels like a fade-in instead of a white pop. A backend watchdog
+// force-shows it after a few seconds if this ever fails to run.
+requestAnimationFrame(() => requestAnimationFrame(() => {
+  void getCurrentWindow().show().catch(() => undefined);
+}));
 refreshTitle();
 view.focus();
 

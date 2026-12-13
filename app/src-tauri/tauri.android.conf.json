@@ -4,7 +4,8 @@
   "app": {
     "windows": [
       {
-        "title": "Talos Pocket"
+        "title": "Talos Pocket",
+        "visible": true
       }
     ]
   },

@@ -1481,6 +1481,89 @@ html[data-minimap="off"] #editor-minimap {
   border-top: 1px solid var(--line);
 }
 
+.sql-grid-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 2px;
+}
+
+.sql-grid-tools input {
+  flex: 0 1 220px;
+  min-width: 110px;
+}
+
+.sql-pane-title {
+  margin: 12px 2px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.sql-history {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sql-history-item {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  font: 11px var(--mono-font);
+}
+
+.sql-grid th.sql-sortable {
+  cursor: pointer;
+}
+
+.sql-chart {
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.sql-chart-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.sql-chart-bar-row {
+  display: grid;
+  grid-template-columns: 110px 1fr 64px;
+  gap: 8px;
+  align-items: center;
+  margin: 2px 0;
+  font-size: 11px;
+}
+
+.sql-chart-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sql-chart-track {
+  height: 10px;
+  background: var(--panel-2);
+  border-radius: 2px;
+}
+
+.sql-chart-bar {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 2px;
+}
+
+.sql-chart-value {
+  text-align: right;
+  color: var(--muted);
+}
+
 .sql-grid {
   border-collapse: collapse;
   width: 100%;

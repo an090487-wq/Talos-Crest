@@ -4,6 +4,8 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { writeBytes } from "./platform";
+import { getWindowValue, setWindowValue } from "./window-state";
 import { openModalDialog } from "./ui/dialogs";
 
 type SqlValue = string | number | boolean | null | { $blob: number; hex: string };
@@ -15,11 +17,18 @@ interface SqlColumn {
   pk: boolean;
 }
 
+interface SqlForeignKey {
+  column: string;
+  referencesTable: string;
+  referencesColumn: string;
+}
+
 interface SqlTable {
   name: string;
   kind: string;
   columns: SqlColumn[];
   rowCount: number;
+  foreignKeys?: SqlForeignKey[];
 }
 
 interface SqlSchema {
@@ -42,6 +51,95 @@ let browseTable: SqlTable | null = null;
 let browsePkColumn: string | null = null;
 let browsePkIndex = -1;
 let initialized = false;
+let gridResult: SqlQueryResult | null = null;
+let gridSort: { column: number; dir: 1 | -1 } | null = null;
+let gridFilter = "";
+let chartOn = false;
+
+export function filterSqlRows(rows: SqlValue[][], text: string): SqlValue[][] {
+  const query = text.trim().toLowerCase();
+  if (!query) return rows;
+  return rows.filter((row) => row.some((value) => formatSqlValue(value).toLowerCase().includes(query)));
+}
+
+export function sortSqlRows(rows: SqlValue[][], columnIndex: number, dir: 1 | -1): SqlValue[][] {
+  return [...rows].sort((left, right) => {
+    const x = left[columnIndex] ?? null;
+    const y = right[columnIndex] ?? null;
+    if (x === null && y === null) return 0;
+    if (x === null) return 1;
+    if (y === null) return -1;
+    const cmp = typeof x === "number" && typeof y === "number"
+      ? x - y
+      : formatSqlValue(x).localeCompare(formatSqlValue(y));
+    return cmp * dir;
+  });
+}
+
+function visibleRows(result: SqlQueryResult): SqlValue[][] {
+  let rows = filterSqlRows(result.rows, gridFilter);
+  if (gridSort) rows = sortSqlRows(rows, gridSort.column, gridSort.dir);
+  return rows;
+}
+
+export function sqlRowsToCsv(columns: string[], rows: SqlValue[][]): string {
+  const escapeCell = (value: SqlValue) => {
+    const text = formatSqlValue(value);
+    return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  return [columns.join(","), ...rows.map((row) => row.map(escapeCell).join(","))].join("\n");
+}
+
+export function sqlRowsToJson(columns: string[], rows: SqlValue[][]): string {
+  return JSON.stringify(
+    rows.map((row) => Object.fromEntries(columns.map((column, index) => [column, row[index] ?? null]))),
+    null,
+    2,
+  );
+}
+
+const HISTORY_KEY = "talos.sql-history";
+
+function loadSqlHistory(): string[] {
+  try {
+    const parsed: unknown = JSON.parse(getWindowValue(HISTORY_KEY) ?? "[]");
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string").slice(0, 30)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordSqlHistory(query: string): void {
+  const trimmed = query.trim();
+  if (!trimmed) return;
+  const next = [trimmed, ...loadSqlHistory().filter((item) => item !== trimmed)].slice(0, 30);
+  setWindowValue(HISTORY_KEY, JSON.stringify(next));
+  renderSqlHistory();
+}
+
+function renderSqlHistory(): void {
+  const list = $("sql-history");
+  if (!list) return;
+  list.textContent = "";
+  const items = loadSqlHistory();
+  if (!items.length) {
+    list.appendChild(el("div", "sql-empty", "Queries you run will appear here."));
+    return;
+  }
+  for (const item of items) {
+    const button = el("button", "sql-history-item", item);
+    button.type = "button";
+    button.title = item;
+    button.addEventListener("click", () => {
+      const editor = sql("sql-editor") as HTMLTextAreaElement;
+      editor.value = item;
+      editor.focus();
+    });
+    list.appendChild(button);
+  }
+}
 
 export function formatSqlValue(value: SqlValue): string {
   if (value === null) return "";
@@ -90,7 +188,13 @@ function renderSchema() {
     title.textContent = table.name;
     const meta = document.createElement("span");
     meta.className = "sql-table-meta";
-    meta.textContent = table.kind === "view" ? "view" : `${table.rowCount} rows`;
+    const fks = table.foreignKeys ?? [];
+    meta.textContent = table.kind === "view" ? "view" : `${table.rowCount} rows${fks.length ? ` · ${fks.length} FK` : ""}`;
+    if (fks.length) {
+      button.title = fks
+        .map((fk) => `${fk.column} → ${fk.referencesTable}.${fk.referencesColumn || "(primary key)"}`)
+        .join("\n");
+    }
     button.append(title, meta);
     button.addEventListener("click", () => void browse(table));
     list.appendChild(button);
@@ -115,6 +219,7 @@ function pkFor(table: SqlTable): { column: string; index: number } | null {
 async function browse(table: SqlTable) {
   if (!dbPath) return;
   browseTable = table;
+  resetGridViewState();
   renderSchema();
   setBusy(true);
   try {
@@ -151,7 +256,41 @@ async function browse(table: SqlTable) {
   }
 }
 
+function renderChart(result: SqlQueryResult): HTMLElement {
+  const wrap = el("div", "sql-chart");
+  const rows = visibleRows(result);
+  const columnIndex = result.columns.findIndex((_, index) =>
+    rows.some((row) => typeof row[index] === "number"));
+  if (columnIndex < 0) {
+    wrap.appendChild(el("div", "sql-empty", "Chart needs a numeric column."));
+    return wrap;
+  }
+  const values = rows
+    .map((row) => ({
+      label: formatSqlValue(row[0]),
+      value: typeof row[columnIndex] === "number" ? (row[columnIndex] as number) : 0,
+    }))
+    .sort((a, b) => Math.abs(b.value) - Math.abs(a.value))
+    .slice(0, 20);
+  const max = Math.max(1, ...values.map((entry) => Math.abs(entry.value)));
+  wrap.appendChild(el("div", "sql-chart-title", `${result.columns[columnIndex]} (top ${values.length})`));
+  for (const entry of values) {
+    const rowEl = el("div", "sql-chart-bar-row");
+    const label = el("span", "sql-chart-label", entry.label);
+    label.title = entry.label;
+    const track = el("div", "sql-chart-track");
+    const bar = el("div", "sql-chart-bar");
+    bar.style.width = `${Math.max(2, (Math.abs(entry.value) / max) * 100)}%`;
+    track.appendChild(bar);
+    const valueEl = el("span", "sql-chart-value", String(entry.value));
+    rowEl.append(label, track, valueEl);
+    wrap.appendChild(rowEl);
+  }
+  return wrap;
+}
+
 function renderGrid(result: SqlQueryResult, editable: boolean) {
+  gridResult = result;
   const wrap = $("sql-grid-wrap");
   wrap.textContent = "";
   $("sql-row-actions").classList.toggle("hidden", !(editable && browseTable));
@@ -164,17 +303,29 @@ function renderGrid(result: SqlQueryResult, editable: boolean) {
   const head = document.createElement("thead");
   const headRow = document.createElement("tr");
   if (editable) headRow.appendChild(el("th", "sql-grid-rowhead", ""));
-  for (const column of result.columns) {
-    const th = el("th", "", column);
+  result.columns.forEach((column, columnIndex) => {
+    const sorted = gridSort?.column === columnIndex;
+    const th = el(
+      "th",
+      sorted ? "sql-sortable sorted" : "sql-sortable",
+      sorted ? `${column} ${gridSort!.dir === 1 ? "↑" : "↓"}` : column,
+    );
     const meta = browseTable?.columns.find((candidate) => candidate.name === column);
-    if (meta?.declType) th.title = `${meta.declType}${meta.pk ? " · primary key" : ""}`;
+    th.title = `${meta?.declType ? `${meta.declType}${meta.pk ? " · primary key" : ""}` : column} — click to sort`;
+    th.addEventListener("click", () => {
+      if (!gridSort || gridSort.column !== columnIndex) gridSort = { column: columnIndex, dir: 1 };
+      else if (gridSort.dir === 1) gridSort = { column: columnIndex, dir: -1 };
+      else gridSort = null;
+      renderGrid(result, editable);
+    });
     headRow.appendChild(th);
-  }
+  });
   head.appendChild(headRow);
   table.appendChild(head);
 
   const body = document.createElement("tbody");
-  result.rows.forEach((row, rowIndex) => {
+  const shownRows = visibleRows(result);
+  shownRows.forEach((row, rowIndex) => {
     const tr = document.createElement("tr");
     if (editable) {
       const headCell = document.createElement("td");
@@ -208,11 +359,15 @@ function renderGrid(result: SqlQueryResult, editable: boolean) {
   });
   table.appendChild(body);
   wrap.appendChild(table);
+  $("sql-grid-count").textContent = result.rows.length
+    ? `${shownRows.length} of ${result.rows.length} rows`
+    : "";
+  if (chartOn) wrap.appendChild(renderChart(result));
   if (result.truncated) {
     wrap.appendChild(el("div", "sql-empty", "Showing the first 1,000 rows. Refine with a WHERE clause or LIMIT/OFFSET in the query editor."));
   }
-  if (!result.rows.length) {
-    wrap.appendChild(el("div", "sql-empty", "No rows."));
+  if (!shownRows.length) {
+    wrap.appendChild(el("div", "sql-empty", result.rows.length ? "No rows match the filter." : "No rows."));
   }
 }
 
@@ -291,12 +446,19 @@ async function refreshSchema() {
   renderSchema();
 }
 
-async function runQuery() {
+function resetGridViewState(): void {
+  gridSort = null;
+  gridFilter = "";
+  const filterInput = document.getElementById("sql-filter") as HTMLInputElement | null;
+  if (filterInput) filterInput.value = "";
+}
+
+async function runQuery(override?: string) {
   if (!dbPath) {
     setStatus("Open or create a database first.", true);
     return;
   }
-  const text = (sql("sql-editor") as HTMLTextAreaElement).value.trim();
+  const text = (override ?? (sql("sql-editor") as HTMLTextAreaElement).value).trim();
   if (!text) {
     setStatus("Write a SQL statement first.", true);
     return;
@@ -304,6 +466,7 @@ async function runQuery() {
   browseTable = null;
   browsePkColumn = null;
   browsePkIndex = -1;
+  resetGridViewState();
   renderSchema();
   setBusy(true);
   const started = performance.now();
@@ -314,11 +477,43 @@ async function runQuery() {
     setStatus(result.columns.length
       ? `${result.rows.length} rows in ${ms} ms${result.truncated ? " (truncated at 1,000)" : ""}.`
       : `${result.affected} changed in ${ms} ms.`);
+    if (!override) recordSqlHistory(text);
     if (!result.columns.length) await refreshSchema();
   } catch (error) {
     setStatus(String(error), true);
   } finally {
     setBusy(false);
+  }
+}
+
+async function runExplain(): Promise<void> {
+  const text = (sql("sql-editor") as HTMLTextAreaElement).value.trim().replace(/;\s*$/, "");
+  if (!text) {
+    setStatus("Write a SQL statement first.", true);
+    return;
+  }
+  await runQuery(`EXPLAIN QUERY PLAN ${text}`);
+}
+
+async function exportGrid(format: "csv" | "json"): Promise<void> {
+  if (!gridResult) {
+    setStatus("Run a query first, then export its rows.", true);
+    return;
+  }
+  const rows = visibleRows(gridResult);
+  const text = format === "csv"
+    ? sqlRowsToCsv(gridResult.columns, rows)
+    : sqlRowsToJson(gridResult.columns, rows);
+  const picked = await save({
+    defaultPath: `query-result.${format}`,
+    filters: [{ name: format === "csv" ? "CSV" : "JSON", extensions: [format] }],
+  });
+  if (typeof picked !== "string") return;
+  try {
+    await writeBytes(picked, new TextEncoder().encode(text));
+    setStatus(`Exported ${rows.length} rows.`);
+  } catch (error) {
+    setStatus(String(error), true);
   }
 }
 
@@ -390,6 +585,21 @@ export function initSqlWorkbench(): void {
       .catch((error: unknown) => setStatus(String(error), true));
   });
   $("sql-run").addEventListener("click", () => void runQuery());
+  $("sql-explain").addEventListener("click", () => void runExplain());
+  $("sql-export-csv").addEventListener("click", () => void exportGrid("csv"));
+  $("sql-export-json").addEventListener("click", () => void exportGrid("json"));
+  $("sql-chart").addEventListener("click", () => {
+    chartOn = !chartOn;
+    const button = $("sql-chart") as HTMLButtonElement;
+    button.setAttribute("aria-pressed", String(chartOn));
+    button.classList.toggle("active", chartOn);
+    if (gridResult) renderGrid(gridResult, browsePkColumn !== null);
+  });
+  $("sql-filter").addEventListener("input", (event) => {
+    gridFilter = (event.currentTarget as HTMLInputElement).value;
+    if (gridResult) renderGrid(gridResult, browsePkColumn !== null);
+  });
+  renderSqlHistory();
   $("sql-insert-row").addEventListener("click", () => void insertRow());
   $("sql-workbench-close").addEventListener("click", () => {
     ($("sql-workbench") as HTMLDialogElement).close();

@@ -36,6 +36,7 @@ export interface LspServerInfo {
   args: string[];
   available: boolean;
   env?: Array<[string, string]>;
+  tsserver_path?: string | null;
 }
 
 export type LspStatusKind =
@@ -105,6 +106,8 @@ interface ActiveSession {
     formatting: boolean;
     references: boolean;
     rename: boolean;
+    workspaceSymbols: boolean;
+    codeActions: boolean;
   };
 }
 
@@ -549,6 +552,8 @@ async function startSession(server: LspServerInfo, root: string | null): Promise
         formatting: false,
         references: false,
         rename: false,
+        workspaceSymbols: false,
+        codeActions: false,
       },
     };
     active = session;
@@ -580,7 +585,9 @@ async function startSession(server: LspServerInfo, root: string | null): Promise
           },
           window: { workDoneProgress: false },
         },
-        initializationOptions: {},
+        initializationOptions: server.tsserver_path
+          ? { tsserver: { path: server.tsserver_path, fallbackPath: server.tsserver_path } }
+          : {},
       },
       20000,
     )) as { capabilities?: Record<string, unknown> } | null;
@@ -593,6 +600,8 @@ async function startSession(server: LspServerInfo, root: string | null): Promise
       formatting: Boolean(capabilities.documentFormattingProvider),
       references: Boolean(capabilities.referencesProvider),
       rename: Boolean(capabilities.renameProvider),
+      workspaceSymbols: Boolean(capabilities.workspaceSymbolProvider),
+      codeActions: Boolean(capabilities.codeActionProvider),
     };
     session.initialized = true;
     await notifyServer(session, "initialized", {});
@@ -985,6 +994,197 @@ export async function lspFindReferences(view: EditorView): Promise<LspLocation[]
     notify(`Find references failed: ${error instanceof Error ? error.message : String(error)}`);
     return [];
   }
+}
+
+export interface LspWorkspaceSymbol {
+  name: string;
+  kind: string;
+  path: string;
+  range: LspRange;
+}
+
+const LSP_SYMBOL_KIND_NAMES: Record<number, string> = {
+  1: "File", 2: "Module", 3: "Namespace", 4: "Package", 5: "Class", 6: "Method",
+  7: "Property", 8: "Field", 9: "Constructor", 10: "Enum", 11: "Interface",
+  12: "Function", 13: "Variable", 14: "Constant", 15: "String", 16: "Number",
+  17: "Boolean", 18: "Array", 19: "Object", 20: "Key", 21: "Null",
+  22: "EnumMember", 23: "Struct", 24: "Event", 25: "Operator", 26: "TypeParameter",
+};
+
+export function lspWorkspaceSymbolsAvailable(): boolean {
+  return Boolean(active?.initialized && active.capabilities.workspaceSymbols);
+}
+
+/** Whole-workspace symbol search (`workspace/symbol`), normalized for the picker. */
+export async function lspWorkspaceSymbols(query: string): Promise<LspWorkspaceSymbol[]> {
+  const session = active;
+  if (!session?.initialized || !session.capabilities.workspaceSymbols) return [];
+  try {
+    const result = await request(session, "workspace/symbol", { query });
+    if (active !== session) return [];
+    const candidates = Array.isArray(result) ? result : [];
+    const out: LspWorkspaceSymbol[] = [];
+    const seen = new Set<string>();
+    for (const candidate of candidates) {
+      const value = candidate as {
+        name?: unknown;
+        kind?: unknown;
+        location?: { uri?: unknown; range?: LspRange };
+        uri?: unknown;
+        range?: LspRange;
+      };
+      const uri = typeof value.location?.uri === "string" ? value.location.uri
+        : typeof value.uri === "string" ? value.uri : null;
+      const range = value.location?.range ?? value.range;
+      const name = typeof value.name === "string" && value.name ? value.name : "(unnamed)";
+      if (!uri || !range) continue;
+      const path = uriToPath(uri);
+      if (!path) continue;
+      const key = `${path}:${range.start.line}:${range.start.character}:${name}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        name,
+        kind: typeof value.kind === "number" ? LSP_SYMBOL_KIND_NAMES[value.kind] ?? "Symbol" : "Symbol",
+        path,
+        range,
+      });
+      if (out.length >= MAX_WORKSPACE_SYMBOL_RESULTS) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+const MAX_WORKSPACE_SYMBOL_RESULTS = 200;
+
+export interface LspCodeAction {
+  title: string;
+  kind: string;
+  edit?: { path: string; edits: { range: LspRange; newText: string }[] }[];
+  command?: { title: string; command: string; arguments?: unknown[] };
+}
+
+/** Normalizes a WorkspaceEdit (changes map or documentChanges) to per-file edit lists. */
+export function normalizeWorkspaceEdit(
+  value: unknown,
+): { path: string; edits: { range: LspRange; newText: string }[] }[] {
+  if (!value || typeof value !== "object") return [];
+  const grouped = new Map<string, { range: LspRange; newText: string }[]>();
+  const push = (uri: unknown, edits: unknown) => {
+    if (typeof uri !== "string" || !Array.isArray(edits)) return;
+    const path = uriToPath(uri);
+    if (!path) return;
+    for (const entry of edits) {
+      const edit = entry as { range?: LspRange; newText?: unknown };
+      if (!edit.range || typeof edit.newText !== "string") continue;
+      const list = grouped.get(path) ?? grouped.set(path, []).get(path)!;
+      list.push({ range: edit.range, newText: edit.newText });
+    }
+  };
+  const record = value as {
+    changes?: Record<string, unknown>;
+    documentChanges?: Array<{ textDocument?: { uri?: unknown }; edits?: unknown }>;
+  };
+  if (record.changes && typeof record.changes === "object") {
+    for (const [uri, edits] of Object.entries(record.changes)) push(uri, edits);
+  }
+  if (Array.isArray(record.documentChanges)) {
+    for (const change of record.documentChanges) push(change.textDocument?.uri, change.edits);
+  }
+  return [...grouped.entries()].map(([path, edits]) => ({ path, edits }));
+}
+
+export function lspCodeActionsAvailable(): boolean {
+  return Boolean(active?.initialized && active.capabilities.codeActions);
+}
+
+/** Quick fixes and refactorings at the current selection (`textDocument/codeAction`). */
+export async function lspCodeActions(view: EditorView): Promise<LspCodeAction[]> {
+  const session = active;
+  if (!session?.initialized || !session.doc || !session.capabilities.codeActions) return [];
+  try {
+    const doc = view.state.doc;
+    const head = view.state.selection.main.head;
+    const anchor = view.state.selection.main.anchor;
+    const range = {
+      start: offsetToLspPosition(doc, Math.min(anchor, head)),
+      end: offsetToLspPosition(doc, Math.max(anchor, head)),
+    };
+    const severityNumber: Record<string, number> = { error: 1, warning: 2, info: 3, hint: 4 };
+    const diagnostics = (diagnosticsByUri.get(session.doc.uri) ?? []).slice(0, 100).map((d) => ({
+      range: {
+        start: offsetToLspPosition(doc, Math.min(d.from, doc.length)),
+        end: offsetToLspPosition(doc, Math.min(d.to, doc.length)),
+      },
+      severity: severityNumber[d.severity] ?? 2,
+      message: d.message,
+      ...(d.source ? { source: d.source } : {}),
+    }));
+    const baseParams = {
+      textDocument: { uri: session.doc.uri },
+      range,
+      context: { diagnostics },
+    };
+    // Source actions (organize imports, fix all) are only returned when
+    // explicitly requested via context.only — merge both responses.
+    const [result, sourceResult] = await Promise.all([
+      request(session, "textDocument/codeAction", baseParams),
+      request(session, "textDocument/codeAction", {
+        ...baseParams,
+        context: { diagnostics, only: ["source"] },
+      }).catch(() => null),
+    ]);
+    if (active !== session) return [];
+    const merged: unknown[] = [
+      ...(Array.isArray(result) ? result : []),
+      ...(Array.isArray(sourceResult) ? sourceResult : []),
+    ];
+    const actions: LspCodeAction[] = [];
+    const seenActions = new Set<string>();
+    for (const item of merged) {
+      const value = item as {
+        title?: unknown;
+        kind?: unknown;
+        edit?: unknown;
+        command?: { title?: unknown; command?: unknown; arguments?: unknown };
+      };
+      const title = typeof value.title === "string" && value.title ? value.title : null;
+      if (!title) continue;
+      const action: LspCodeAction = {
+        title,
+        kind: typeof value.kind === "string" ? value.kind : "",
+      };
+      const edit = normalizeWorkspaceEdit(value.edit);
+      if (edit.length) action.edit = edit;
+      const command = value.command;
+      if (command && typeof command === "object" && typeof command.command === "string") {
+        action.command = {
+          title: typeof command.title === "string" && command.title ? command.title : title,
+          command: command.command,
+          arguments: Array.isArray(command.arguments) ? command.arguments : [],
+        };
+      }
+      if (action.edit || action.command) {
+        const key = `${action.title}|${action.kind}|${action.command?.command ?? ""}`;
+        if (seenActions.has(key)) continue;
+        seenActions.add(key);
+        actions.push(action);
+      }
+      if (actions.length >= 100) break;
+    }
+    return actions;
+  } catch {
+    return [];
+  }
+}
+
+/** Executes a server command and returns its result (often a WorkspaceEdit). */
+export async function lspExecuteCommand(command: string, args?: unknown[]): Promise<unknown> {
+  const session = active;
+  if (!session?.initialized) return null;
+  return request(session, "workspace/executeCommand", { command, arguments: args ?? [] });
 }
 
 export async function lspRenameSymbol(

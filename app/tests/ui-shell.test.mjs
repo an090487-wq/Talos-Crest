@@ -536,6 +536,24 @@ test("startup restores tabs in parallel and defers non-critical probes", () => {
   assert.match(main, /if \(docText\.length > 1_000_000\) return;/);
 });
 
+test("window opens smoothly: hidden until first paint, then faded in", () => {
+  assert.match(tauriConfig, /"visible":\s*false/);
+  assert.match(main, /getCurrentWindow\(\)\.show\(\)/);
+  assert.match(html, /@keyframes talos-window-in/);
+  assert.match(html, /animation: talos-window-in \.28s ease-out/);
+  assert.match(html, /@keyframes talos-dialog-in/);
+});
+
+test("Ctrl+T searches symbols across the whole workspace via LSP", () => {
+  assert.match(html, /id="workspace-symbols-dialog"/);
+  assert.match(html, /id="workspace-symbols-query"/);
+  assert.match(main, /id: "navigate\.workspace-symbol", label: "Go to symbol in workspace", keys: "Mod\+T"/);
+  assert.match(main, /async function queryWorkspaceSymbols\(query: string\): Promise<void>/);
+  assert.match(main, /await lspWorkspaceSymbols\(query\.trim\(\)\)/);
+  assert.match(lsp, /request\(session, "workspace\/symbol", \{ query \}\)/);
+  assert.match(lsp, /workspaceSymbols: Boolean\(capabilities\.workspaceSymbolProvider\)/);
+});
+
 test("missing language servers auto-install once, then activation retries", () => {
   assert.match(lsp, /const installAttempted = new Set<string>\(\);/);
   assert.match(lsp, /await invoke\("lsp_ensure_server", \{ languageId: server\.language_id \}\);/);
