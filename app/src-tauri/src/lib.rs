@@ -15,6 +15,7 @@ use talos_core::language::{Language, Registry};
 use tauri::{Emitter, Manager};
 
 mod chronicle;
+mod dap;
 #[allow(dead_code)]
 mod embedded_assets {
     include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
@@ -7250,7 +7251,10 @@ pub fn run() {
             lsp::lsp_start,
             lsp::lsp_send,
             lsp::lsp_stop,
-            lsp::lsp_ensure_server
+            lsp::lsp_ensure_server,
+            dap::dap_start,
+            dap::dap_send,
+            dap::dap_stop
         ])
         .on_window_event(|_window, event| {
             if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {

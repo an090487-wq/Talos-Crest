@@ -30,6 +30,31 @@ function loadTs(relativePath) {
 
 const lsp = loadTs("src/lsp.ts");
 
+test("semantic token deltas decode relative quintuples", () => {
+  const tokens = lsp.decodeSemanticTokens([
+    0, 0, 6, 15, 0,
+    0, 7, 5, 13, 1,
+    2, 3, 4, 12, 0,
+  ]);
+  assert.deepEqual(tokens, [
+    { line: 0, startChar: 0, length: 6, typeIndex: 15, modifiers: 0 },
+    { line: 0, startChar: 7, length: 5, typeIndex: 13, modifiers: 1 },
+    { line: 2, startChar: 3, length: 4, typeIndex: 12, modifiers: 0 },
+  ]);
+  assert.deepEqual(lsp.decodeSemanticTokens([]), []);
+});
+
+test("workspace edit normalization merges changes and documentChanges", () => {
+  const edits = lsp.normalizeWorkspaceEdit({
+    changes: { "file:///ws/a.ts": [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }, newText: "x" }] },
+    documentChanges: [{ textDocument: { uri: "file:///ws/b.ts" }, edits: [{ range: { start: { line: 1, character: 2 }, end: { line: 1, character: 3 } }, newText: "y" }] }],
+  });
+  assert.equal(edits.length, 2);
+  assert.equal(edits[0].path.endsWith("a.ts"), true);
+  assert.equal(edits[1].edits[0].newText, "y");
+  assert.deepEqual(lsp.normalizeWorkspaceEdit(null), []);
+});
+
 test("LSP positions round-trip through CodeMirror offsets", () => {
   const doc = Text.of(["alpha", "  beta"]);
   assert.deepEqual(lsp.offsetToLspPosition(doc, 8), { line: 1, character: 2 });

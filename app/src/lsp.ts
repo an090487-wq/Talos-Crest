@@ -12,12 +12,24 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Text } from "@codemirror/state";
+import { StateEffect, StateField, Text } from "@codemirror/state";
+import type { Extension, Range } from "@codemirror/state";
 import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import type { Diagnostic } from "@codemirror/lint";
-import { hoverTooltip } from "@codemirror/view";
-import type { EditorView } from "@codemirror/view";
-import type { Extension } from "@codemirror/state";
+import { Decoration, EditorView, WidgetType, hoverTooltip } from "@codemirror/view";
+import type { DecorationSet } from "@codemirror/view";
+
+export const SEMANTIC_TOKEN_TYPES = [
+  "namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
+  "parameter", "variable", "property", "enumMember", "event", "function",
+  "method", "macro", "keyword", "modifier", "comment", "string", "number",
+  "regexp", "operator", "decorator",
+  ] as const;
+
+export const SEMANTIC_TOKEN_MODIFIERS = [
+  "declaration", "definition", "readonly", "static", "deprecated",
+  "async", "documentation", "defaultLibrary",
+] as const;
 
 export interface LspPosition {
   line: number;
@@ -108,7 +120,10 @@ interface ActiveSession {
     rename: boolean;
     workspaceSymbols: boolean;
     codeActions: boolean;
+    semanticTokens: boolean;
+    inlayHints: boolean;
   };
+  semanticLegend?: { tokenTypes: string[]; tokenModifiers: string[] };
 }
 
 type DefinitionHandler = (path: string, position: LspPosition) => void | Promise<void>;
@@ -554,6 +569,8 @@ async function startSession(server: LspServerInfo, root: string | null): Promise
         rename: false,
         workspaceSymbols: false,
         codeActions: false,
+        semanticTokens: false,
+        inlayHints: false,
       },
     };
     active = session;
@@ -581,6 +598,18 @@ async function startSession(server: LspServerInfo, root: string | null): Promise
             references: { dynamicRegistration: false },
             rename: { dynamicRegistration: false, prepareSupport: false },
             formatting: { dynamicRegistration: false },
+            semanticTokens: {
+              dynamicRegistration: false,
+              requests: { range: false, full: true, fullDelta: false },
+              tokenTypes: [...SEMANTIC_TOKEN_TYPES],
+              tokenModifiers: [...SEMANTIC_TOKEN_MODIFIERS],
+              legend: {
+                tokenTypes: [...SEMANTIC_TOKEN_TYPES],
+                tokenModifiers: [...SEMANTIC_TOKEN_MODIFIERS],
+              },
+              formats: ["relative"],
+            },
+            inlayHint: { dynamicRegistration: false },
             publishDiagnostics: { relatedInformation: false, versionSupport: false },
           },
           window: { workDoneProgress: false },
@@ -602,7 +631,20 @@ async function startSession(server: LspServerInfo, root: string | null): Promise
       rename: Boolean(capabilities.renameProvider),
       workspaceSymbols: Boolean(capabilities.workspaceSymbolProvider),
       codeActions: Boolean(capabilities.codeActionProvider),
+      semanticTokens: Boolean(capabilities.semanticTokensProvider),
+      inlayHints: Boolean(capabilities.inlayHintProvider),
     };
+    const legend = (capabilities.semanticTokensProvider as {
+      legend?: { tokenTypes?: unknown; tokenModifiers?: unknown };
+    } | undefined)?.legend;
+    if (Array.isArray(legend?.tokenTypes) && legend.tokenTypes.every((t) => typeof t === "string")) {
+      session.semanticLegend = {
+        tokenTypes: legend.tokenTypes as string[],
+        tokenModifiers: Array.isArray(legend.tokenModifiers)
+          ? (legend.tokenModifiers.filter((m) => typeof m === "string") as string[])
+          : [],
+      };
+    }
     session.initialized = true;
     await notifyServer(session, "initialized", {});
     setStatus(
@@ -1185,6 +1227,176 @@ export async function lspExecuteCommand(command: string, args?: unknown[]): Prom
   const session = active;
   if (!session?.initialized) return null;
   return request(session, "workspace/executeCommand", { command, arguments: args ?? [] });
+}
+
+export interface SemanticTokenSpan {
+  line: number;
+  startChar: number;
+  length: number;
+  typeIndex: number;
+  modifiers: number;
+}
+
+/** Decodes a `semanticTokens/full` data array (relative quintuples). */
+export function decodeSemanticTokens(data: ArrayLike<number>): SemanticTokenSpan[] {
+  const tokens: SemanticTokenSpan[] = [];
+  let line = 0;
+  let character = 0;
+  for (let i = 0; i + 4 < data.length; i += 5) {
+    const deltaLine = data[i] | 0;
+    const startDelta = data[i + 1] | 0;
+    const length = data[i + 2] | 0;
+    const typeIndex = data[i + 3] | 0;
+    const modifiers = data[i + 4] | 0;
+    line += deltaLine;
+    character = deltaLine === 0 ? character + startDelta : startDelta;
+    if (length > 0) tokens.push({ line, startChar: character, length, typeIndex, modifiers });
+  }
+  return tokens;
+}
+
+const setSemanticTokensEffect = StateEffect.define<{
+  spans: SemanticTokenSpan[];
+  types: readonly string[];
+}>();
+
+const semanticTokenField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    let next = value.map(tr.changes);
+    for (const effect of tr.effects) {
+      if (!effect.is(setSemanticTokensEffect)) continue;
+      const { spans, types } = effect.value;
+      const ranges: Range<Decoration>[] = [];
+      const doc = tr.state.doc;
+      const cap = Math.min(spans.length, 2000);
+      for (let i = 0; i < cap; i++) {
+        const span = spans[i];
+        const lineNo = span.line + 1;
+        if (lineNo < 1 || lineNo > doc.lines) continue;
+        const type = types[span.typeIndex];
+        if (!type) continue;
+        const lineObj = doc.line(lineNo);
+        const from = lineObj.from + Math.min(span.startChar, lineObj.length);
+        const to = Math.min(lineObj.to, from + span.length);
+        if (to <= from) continue;
+        ranges.push(Decoration.mark({ class: `talos-sem talos-sem-${type}` }).range(from, to));
+      }
+      next = Decoration.set(ranges);
+    }
+    return next;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
+class InlayHintWidget extends WidgetType {
+  constructor(private readonly text: string) {
+    super();
+  }
+  eq(other: InlayHintWidget): boolean {
+    return other.text === this.text;
+  }
+  toDOM(): HTMLElement {
+    const span = document.createElement("span");
+    span.className = "talos-inlay-hint";
+    span.textContent = this.text;
+    return span;
+  }
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+const setInlayHintsEffect = StateEffect.define<{ offset: number; text: string }[]>();
+
+const inlayHintField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    let next = value.map(tr.changes);
+    for (const effect of tr.effects) {
+      if (!effect.is(setInlayHintsEffect)) continue;
+      const ranges = effect.value
+        .filter((hint) => hint.offset >= 0 && hint.offset <= tr.state.doc.length)
+        .sort((a, b) => a.offset - b.offset)
+        .map((hint) =>
+          Decoration.widget({ widget: new InlayHintWidget(hint.text), side: 1 }).range(hint.offset, hint.offset),
+        );
+      next = Decoration.set(ranges);
+    }
+    return next;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
+export const semanticTokensExtension: Extension = [semanticTokenField];
+export const inlayHintsExtension: Extension = [inlayHintField];
+
+let semanticTimer = 0;
+let inlayTimer = 0;
+
+export function scheduleSemanticTokens(view: EditorView): void {
+  window.clearTimeout(semanticTimer);
+  semanticTimer = window.setTimeout(() => void refreshSemanticTokens(view), 500);
+}
+
+export function scheduleInlayHints(view: EditorView): void {
+  window.clearTimeout(inlayTimer);
+  inlayTimer = window.setTimeout(() => void refreshInlayHints(view), 600);
+}
+
+async function refreshSemanticTokens(view: EditorView): Promise<void> {
+  const session = active;
+  if (!session?.initialized || !session.doc || !session.capabilities.semanticTokens) {
+    view.dispatch({ effects: setSemanticTokensEffect.of({ spans: [], types: [] }) });
+    return;
+  }
+  const uri = session.doc.uri;
+  try {
+    const result = (await request(session, "textDocument/semanticTokens/full", {
+      textDocument: { uri },
+    })) as { data?: number[] } | null;
+    if (active !== session || !result) return;
+    const spans = decodeSemanticTokens(result.data ?? []);
+    const types = session.semanticLegend?.tokenTypes ?? [...SEMANTIC_TOKEN_TYPES];
+    view.dispatch({ effects: setSemanticTokensEffect.of({ spans, types }) });
+  } catch {
+    // Semantic highlighting is progressive enhancement; syntax colors remain.
+  }
+}
+
+async function refreshInlayHints(view: EditorView): Promise<void> {
+  const session = active;
+  const doc = view.state.doc;
+  if (!session?.initialized || !session.doc || !session.capabilities.inlayHints) {
+    view.dispatch({ effects: setInlayHintsEffect.of([]) });
+    return;
+  }
+  const uri = session.doc.uri;
+  try {
+    const result = (await request(session, "textDocument/inlayHint", {
+      textDocument: { uri },
+      range: {
+        start: { line: 0, character: 0 },
+        end: { line: doc.lines - 1, character: doc.line(doc.lines).length },
+      },
+    }, 10000)) as Array<{ position?: LspPosition; label?: unknown }> | null;
+    if (active !== session || !Array.isArray(result)) return;
+    const hints: { offset: number; text: string }[] = [];
+    for (const hint of result) {
+      if (!hint.position) continue;
+      const text = typeof hint.label === "string"
+        ? hint.label
+        : Array.isArray(hint.label)
+          ? hint.label.map((part) => (part as { value?: unknown })?.value ?? "").join("")
+          : "";
+      if (!text.trim()) continue;
+      hints.push({ offset: lspPositionToOffset(doc, hint.position), text });
+      if (hints.length >= 200) break;
+    }
+    view.dispatch({ effects: setInlayHintsEffect.of(hints) });
+  } catch {
+    // Inlay hints are progressive enhancement.
+  }
 }
 
 export async function lspRenameSymbol(

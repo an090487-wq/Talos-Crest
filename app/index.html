@@ -1186,7 +1186,17 @@
           </nav>
           <div id="document-tabs" role="tablist" aria-label="Open documents"></div>
           <div id="main">
-            <div id="editor"><canvas id="editor-minimap" aria-label="Document minimap"></canvas></div>
+            <div id="editor">
+              <canvas id="editor-minimap" aria-label="Document minimap"></canvas>
+              <div id="debug-toolbar" class="hidden" role="toolbar" aria-label="Debug controls">
+                <span id="debug-state-label">Stopped</span>
+                <button id="dbg-continue" class="mini" title="Continue (F5)" aria-label="Continue">▶</button>
+                <button id="dbg-step-over" class="mini" title="Step over (F10)" aria-label="Step over">⤵</button>
+                <button id="dbg-step-in" class="mini" title="Step into (F11)" aria-label="Step into">⤓</button>
+                <button id="dbg-step-out" class="mini" title="Step out (Shift+F11)" aria-label="Step out">⤒</button>
+                <button id="dbg-stop" class="mini" title="Stop debugging (Shift+F5)" aria-label="Stop debugging">■</button>
+              </div>
+            </div>
             <div id="editor-splitter" class="hidden" role="separator" aria-label="Resize split editor" aria-controls="editor-secondary" aria-orientation="vertical" aria-valuemin="280" aria-valuemax="900" aria-valuenow="380" tabindex="0"></div>
             <div id="editor-secondary" class="hidden">
               <div id="editor-secondary-bar">

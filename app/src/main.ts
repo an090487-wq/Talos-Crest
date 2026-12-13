@@ -11,7 +11,7 @@ import {
   type LayoutPreference,
 } from "./layout";
 import { EditorView } from "codemirror";
-import { Compartment, EditorState, Prec } from "@codemirror/state";
+import { Compartment, EditorState, Prec, RangeSet, StateEffect, StateField } from "@codemirror/state";
 import type { Text } from "@codemirror/state";
 import {
   defaultKeymap,
@@ -24,9 +24,13 @@ import {
   undoDepth,
 } from "@codemirror/commands";
 import {
+  Decoration,
+  GutterMarker,
+  type DecorationSet,
   crosshairCursor,
   drawSelection,
   dropCursor,
+  gutter,
   highlightActiveLine,
   highlightActiveLineGutter,
   highlightSpecialChars,
@@ -104,6 +108,10 @@ import {
   lspWorkspaceSymbols,
   lspWorkspaceSymbolsAvailable,
   normalizeWorkspaceEdit,
+  scheduleInlayHints,
+  scheduleSemanticTokens,
+  semanticTokensExtension,
+  inlayHintsExtension,
   lspStatusText,
   setLspDefinitionHandler,
   setLspNotifier,
@@ -701,6 +709,15 @@ const SHORTCUTS: Shortcut[] = [
   { id: "canvas.clear-crop", label: "Canvas: clear crop selection or close Canvas", keys: "Escape", group: "Canvas" },
 
   { id: "run.file", label: "Run file", keys: "F5", group: "Run", run: () => void guard(runFile) },
+  { id: "debug.start", label: "Start debugging (Python)", keys: "Mod+Shift+D", group: "Run", run: () => void guard(startPythonDebug) },
+  { id: "debug.breakpoint", label: "Toggle breakpoint", keys: "F9", group: "Run", scope: "editor", run: () => {
+    const line = view.state.doc.lineAt(view.state.selection.main.head).number;
+    toggleBreakpointAt(view, line);
+  } },
+  { id: "debug.step-over", label: "Step over", keys: "F10", group: "Run", run: () => void guard(() => debugStep("next")) },
+  { id: "debug.step-in", label: "Step into", keys: "F11", group: "Run", run: () => void guard(() => debugStep("stepIn")) },
+  { id: "debug.step-out", label: "Step out", keys: "Shift+F11", group: "Run", run: () => void guard(() => debugStep("stepOut")) },
+  { id: "debug.stop", label: "Stop debugging", keys: "Shift+F5", group: "Run", run: () => void guard(() => debugStep("stop")) },
   { id: "run.file-editor", label: "Run file from editor", keys: "Mod+Enter", group: "Run", scope: "editor", run: () => void guard(runFile) },
   { id: "run.build", label: "Build file", keys: "Mod+Shift+B", group: "Run", run: () => void guard(buildFile) },
 
@@ -791,6 +808,14 @@ paletteCommands.push(
     keys: "",
     description: "Show language-server quick fixes and refactorings at the cursor",
     run: () => void guard(showCodeActions),
+  },
+  {
+    id: "debug.start-python",
+    label: "Start Debugging (Python)",
+    category: "Run",
+    keys: "",
+    description: "Launch the current Python file under the debugger (breakpoints on the gutter, F9)",
+    run: () => void guard(startPythonDebug),
   },
 );
 
@@ -2540,6 +2565,10 @@ function activateEditorTab(tab: EditorTab | undefined) {
   const scrollTop = tab.scrollTop;
   view.setState(tab.state);
   restoreEditorScroll(scrollTop, tab.scrollLeft, tab);
+  refreshBreakpointDecorations(view);
+  view.dispatch({ effects: setDebugLineEffect.of(null) });
+  scheduleSemanticTokens(view);
+  scheduleInlayHints(view);
   linterProblemRows = tab.problemRows;
   runProblemRows = tab.runProblemRows ?? [];
   problemRows = [...linterProblemRows, ...runProblemRows];
@@ -3387,6 +3416,11 @@ function inferLanguageFromExtension(extension: string | undefined): string | nul
 
 async function runFile() {
   if (sourceControlBusy) return;
+  // F5 continues a live debug session (VS Code convention); run normally otherwise.
+  if (debugModule?.isDebugging()) {
+    void debugModule.continueDebug();
+    return;
+  }
   const selectedLanguage = ($("run-language") as HTMLSelectElement).value;
   const fileName = fileNameFromPath(currentPath ?? suggestedName ?? "");
   const extension = fileName.split(".").pop()?.toLowerCase();
@@ -4264,6 +4298,220 @@ const editorSetup = [
   ]),
 ];
 
+// ---------- Debugger (Python DAP) ----------
+type DebugModule = typeof import("./debug");
+let debugModule: DebugModule | null = null;
+
+const breakpointLines = new Map<string, Set<number>>();
+const breakpointVerified = new Map<string, Set<number>>();
+
+function loadBreakpoints(): void {
+  try {
+    const parsed: unknown = JSON.parse(getWindowValue("talos.debug-breakpoints") ?? "{}");
+    if (!parsed || typeof parsed !== "object") return;
+    for (const [path, lines] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(lines)) {
+        breakpointLines.set(path, new Set(lines.filter((n): n is number => typeof n === "number" && n > 0)));
+      }
+    }
+  } catch {
+    // Corrupt breakpoint storage resets to empty rather than blocking startup.
+  }
+}
+
+function persistBreakpoints(): void {
+  setWindowValue("talos.debug-breakpoints", JSON.stringify(
+    Object.fromEntries([...breakpointLines].map(([path, set]) => [path, [...set].sort((a, b) => a - b)])),
+  ));
+}
+
+loadBreakpoints();
+
+class BreakpointMarker extends GutterMarker {
+  constructor(private readonly verified: boolean) {
+    super();
+  }
+  toDOM(): HTMLElement {
+    const span = document.createElement("span");
+    span.className = this.verified ? "talos-breakpoint" : "talos-breakpoint unverified";
+    span.textContent = "●";
+    return span;
+  }
+}
+
+class BreakpointSpacer extends GutterMarker {
+  toDOM(): HTMLElement {
+    const span = document.createElement("span");
+    span.className = "talos-breakpoint-spacer";
+    return span;
+  }
+}
+
+const setBreakpointLinesEffect = StateEffect.define<{ lines: readonly number[]; verified: ReadonlySet<number> }>();
+
+const breakpointField = StateField.define<RangeSet<GutterMarker>>({
+  create: () => RangeSet.empty,
+  update(value, tr) {
+    let next = value.map(tr.changes);
+    for (const effect of tr.effects) {
+      if (!effect.is(setBreakpointLinesEffect)) continue;
+      const { lines, verified } = effect.value;
+      const ranges = [...lines]
+        .filter((line) => line >= 1 && line <= tr.state.doc.lines)
+        .sort((a, b) => a - b)
+        .map((line) => new BreakpointMarker(verified.has(line)).range(tr.state.doc.line(line).from, tr.state.doc.line(line).from));
+      next = RangeSet.of(ranges);
+    }
+    return next;
+  },
+});
+
+const setDebugLineEffect = StateEffect.define<number | null>();
+const debugLineDeco = Decoration.line({ class: "talos-debug-line" });
+const debugLineField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    let next = value.map(tr.changes);
+    for (const effect of tr.effects) {
+      if (!effect.is(setDebugLineEffect)) continue;
+      if (!effect.value) {
+        next = Decoration.none;
+      } else {
+        const line = Math.max(1, Math.min(tr.state.doc.lines, effect.value));
+        next = Decoration.set([debugLineDeco.range(tr.state.doc.line(line).from)]);
+      }
+    }
+    return next;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
+const breakpointGutter = gutter({
+  class: "talos-breakpoint-gutter",
+  markers: (v) => v.state.field(breakpointField),
+  initialSpacer: () => new BreakpointSpacer(),
+});
+
+const breakpointClickHandler = EditorView.domEventHandlers({
+  mousedown: (event, targetView) => {
+    if (targetView !== view) return false;
+    const gutterEl = event.target instanceof HTMLElement
+      ? event.target.closest(".talos-breakpoint-gutter")
+      : null;
+    if (!gutterEl) return false;
+    const pos = targetView.posAtCoords({ x: event.clientX, y: event.clientY });
+    if (pos === null) return false;
+    toggleBreakpointAt(targetView, targetView.state.doc.lineAt(pos).number);
+    return true;
+  },
+});
+
+function refreshBreakpointDecorations(targetView: EditorView = view): void {
+  if (targetView !== view || !currentPath) return;
+  const lines = [...(breakpointLines.get(currentPath) ?? [])].sort((a, b) => a - b);
+  const verified = breakpointVerified.get(currentPath) ?? new Set<number>();
+  targetView.dispatch({ effects: setBreakpointLinesEffect.of({ lines, verified }) });
+}
+
+function toggleBreakpointAt(targetView: EditorView, line: number): void {
+  if (targetView !== view || !currentPath) {
+    say("Save the file first to set breakpoints.");
+    return;
+  }
+  const path = currentPath;
+  const set = breakpointLines.get(path) ?? new Set<number>();
+  const hadBreakpoint = set.has(line);
+  if (hadBreakpoint) set.delete(line);
+  else set.add(line);
+  say(hadBreakpoint ? `Breakpoint removed (line ${line}).` : `Breakpoint set (line ${line}).`);
+  if (set.size) breakpointLines.set(path, set);
+  else breakpointLines.delete(path);
+  breakpointVerified.get(path)?.delete(line);
+  persistBreakpoints();
+  refreshBreakpointDecorations(targetView);
+  if (debugModule?.isDebugging()) void debugModule.syncBreakpointsForFile(path);
+}
+
+function updateDebugToolbar(state: "none" | "running" | "stopped"): void {
+  const bar = $("debug-toolbar");
+  bar.classList.toggle("hidden", state === "none");
+  $("debug-state-label").textContent = state === "running" ? "Running" : state === "stopped" ? "Stopped" : "";
+  const stopped = state === "stopped";
+  for (const id of ["dbg-continue", "dbg-step-over", "dbg-step-in", "dbg-step-out"]) {
+    ($(id) as HTMLButtonElement).disabled = !stopped;
+  }
+  ($("dbg-stop") as HTMLButtonElement).disabled = state === "none";
+}
+
+async function ensureDebugModule(): Promise<DebugModule | null> {
+  if (debugModule) return debugModule;
+  try {
+    debugModule = await import("./debug");
+    return debugModule;
+  } catch (error) {
+    say(`Debugger unavailable: ${String(error)}`);
+    return null;
+  }
+}
+
+async function debugStep(action: "continue" | "next" | "stepIn" | "stepOut" | "stop"): Promise<void> {
+  const mod = await ensureDebugModule();
+  if (!mod?.isDebugging()) {
+    say("No debug session is running.");
+    return;
+  }
+  if (action === "stop") await mod.stopDebugSession();
+  else if (action === "continue") await mod.continueDebug();
+  else if (action === "next") await mod.stepOverDebug();
+  else if (action === "stepIn") await mod.stepInDebug();
+  else await mod.stepOutDebug();
+}
+
+async function startPythonDebug(): Promise<void> {
+  if (!currentPath || !/\.py$/i.test(currentPath)) {
+    say("Debugging needs a saved Python file — open a .py file first.");
+    return;
+  }
+  const mod = await ensureDebugModule();
+  if (!mod) return;
+  showPanel(true);
+  showTab("debug");
+  const argsText = ($("run-args") as HTMLInputElement).value.trim();
+  await mod.startPythonDebug(
+    {
+      appendOutput: (text, tone) => appendDebug(text, tone ?? ""),
+      showLocation: async (path, line, column) => {
+        if (!path) {
+          view.dispatch({ effects: setDebugLineEffect.of(null) });
+          return;
+        }
+        if (path !== currentPath) {
+          await openDefinitionAt(path, { line: Math.max(0, line - 1), character: Math.max(0, column - 1) });
+        }
+        const doc = view.state.doc;
+        const safeLine = Math.max(1, Math.min(doc.lines, line));
+        view.dispatch({ effects: setDebugLineEffect.of(safeLine) });
+      },
+      setState: (state) => updateDebugToolbar(state),
+      breakpointsByPath: () =>
+        Object.fromEntries([...breakpointLines].map(([path, set]) => [path, [...set].sort((a, b) => a - b)])),
+      onBreakpointVerified: (path, line, verified) => {
+        const set = breakpointVerified.get(path) ?? new Set<number>();
+        if (verified) set.add(line);
+        else set.delete(line);
+        breakpointVerified.set(path, set);
+        if (path === currentPath) refreshBreakpointDecorations(view);
+      },
+      status: (text) => say(text),
+    },
+    {
+      program: currentPath,
+      args: argsText ? argsText.split(/\s+/).filter(Boolean) : [],
+      cwd: getWindowValue("talos.workspace-root"),
+    },
+  );
+}
+
 function createEditorState(doc: string, previous?: EditorState): EditorState {
   return EditorState.create({
     doc,
@@ -4278,10 +4526,16 @@ function createEditorState(doc: string, previous?: EditorState): EditorState {
         },
       ])),
       Prec.highest(keymap.of(editorShortcutBindings())),
+      breakpointGutter,
       editorSetup,
       themeCompartment.of(previous ? themeCompartment.get(previous) ?? oneDark : oneDark),
       wrapCompartment.of(wordWrap ? EditorView.lineWrapping : []),
       lintGutter(),
+      breakpointField,
+      debugLineField,
+      breakpointClickHandler,
+      semanticTokensExtension,
+      inlayHintsExtension,
       basicLinter(onDiagnostics, extraDiagnostics),
       lspHoverExtension(),
       langCompartment.of(previous ? langCompartment.get(previous) ?? [] : []),
@@ -4300,6 +4554,8 @@ function createEditorState(doc: string, previous?: EditorState): EditorState {
           scheduleOutline();
           scheduleHtmlPreviewRefresh();
           scheduleLspSync();
+          scheduleSemanticTokens(view);
+          scheduleInlayHints(view);
           scheduleChangeVerification();
           scheduleAutosave();
           // Auto-detect language for any tab that still has no mode. This
@@ -4313,7 +4569,10 @@ function createEditorState(doc: string, previous?: EditorState): EditorState {
           scheduleEditorSessionSave();
           scheduleEditorChrome();
         }
-        if (u.viewportChanged) scheduleMinimapDraw();
+        if (u.viewportChanged) {
+          scheduleMinimapDraw();
+          scheduleInlayHints(view);
+        }
         if (searchPanelOpen(u.state)) {
           const query = getSearchQuery(u.state);
           const key = `${query.search}\0${query.caseSensitive}\0${query.wholeWord}\0${query.regexp}`;
@@ -4480,6 +4739,11 @@ document.addEventListener("talos:canvas-close", () => {
 });
 $("btn-outline").addEventListener("click", () => toggleOutline());
 $("outline-close").addEventListener("click", () => toggleOutline(false));
+$("dbg-continue").addEventListener("click", () => void debugStep("continue"));
+$("dbg-step-over").addEventListener("click", () => void debugStep("next"));
+$("dbg-step-in").addEventListener("click", () => void debugStep("stepIn"));
+$("dbg-step-out").addEventListener("click", () => void debugStep("stepOut"));
+$("dbg-stop").addEventListener("click", () => void debugStep("stop"));
 $("editor-split-close").addEventListener("click", () => toggleSplitEditor(false));
 ($("editor-secondary-tab") as HTMLSelectElement).addEventListener("change", (event) => {
   const chosenId = Number((event.currentTarget as HTMLSelectElement).value);

@@ -1285,6 +1285,105 @@ body header::after {
    scrollbar); the CodeMirror view shrinks to the remaining width. */
 #editor {
   display: flex;
+  position: relative;
+}
+
+#debug-toolbar {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 6px;
+  background: var(--tc-panel-2);
+  border: 1px solid var(--tc-border);
+  border-radius: 8px;
+  box-shadow: var(--tc-shadow-sm);
+}
+
+#debug-toolbar.hidden {
+  display: none;
+}
+
+#debug-state-label {
+  font-size: 11px;
+  color: var(--tc-muted);
+  padding-right: 4px;
+  white-space: nowrap;
+}
+
+.talos-breakpoint-gutter {
+  min-width: 18px;
+}
+
+.talos-breakpoint {
+  color: #f87171;
+  font-size: 10px;
+  line-height: 1;
+}
+
+.talos-breakpoint.unverified {
+  color: var(--tc-muted);
+  opacity: .55;
+}
+
+.talos-breakpoint-spacer {
+  display: inline-block;
+  width: 12px;
+}
+
+.talos-debug-line {
+  background: color-mix(in srgb, var(--tc-accent) 20%, transparent);
+}
+
+/* LSP semantic token colors (type-based; syntax highlighting still owns
+   punctuation/keywords' base look where the server sends nothing). */
+.talos-sem-keyword,
+.talos-sem-modifier {
+  color: var(--tc-accent, var(--accent));
+}
+
+.talos-sem-type,
+.talos-sem-class,
+.talos-sem-interface,
+.talos-sem-enum,
+.talos-sem-struct {
+  color: var(--tc-info, #7fb6c6);
+}
+
+.talos-sem-function,
+.talos-sem-method {
+  color: var(--tc-success, #67c995);
+}
+
+.talos-sem-property,
+.talos-sem-field {
+  color: var(--tc-info, #7fb6c6);
+}
+
+.talos-sem-parameter,
+.talos-sem-typeParameter {
+  color: var(--tc-warning, #e5b567);
+  font-style: italic;
+}
+
+.talos-sem-enumMember {
+  color: var(--tc-warning, #e5b567);
+}
+
+.talos-sem-macro,
+.talos-sem-decorator {
+  color: var(--tc-danger, #e47777);
+}
+
+.talos-inlay-hint {
+  color: var(--muted);
+  font-size: .85em;
+  font-style: italic;
+  padding-left: 2px;
 }
 
 #editor > .cm-editor {
