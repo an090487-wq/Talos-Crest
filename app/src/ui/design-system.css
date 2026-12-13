@@ -431,8 +431,9 @@ input:focus-visible,
   position: absolute;
   inset: 0;
   z-index: 15;
-  display: grid;
-  place-items: center;
+  display: flex;
+  overflow-x: hidden;
+  overflow-y: auto;
   background: var(--bg);
 }
 
@@ -444,9 +445,10 @@ input:focus-visible,
   display: grid;
   justify-items: center;
   gap: 10px;
+  margin: auto;
   padding: 24px;
-  max-width: 540px;
-  width: 100%;
+  width: min(540px, calc(100% - 32px));
+  min-width: 0;
   text-align: center;
 }
 
@@ -471,14 +473,23 @@ input:focus-visible,
 
 .welcome-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 8px;
   margin-top: 6px;
+}
+
+.welcome-actions button {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .welcome-recents {
   display: grid;
   gap: 4px;
   width: 100%;
+  max-height: 176px;
+  overflow-y: auto;
   margin-top: 10px;
   text-align: left;
 }
@@ -487,6 +498,7 @@ input:focus-visible,
   display: flex;
   justify-content: space-between;
   gap: 12px;
+  min-width: 0;
   padding: 7px 10px;
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -494,6 +506,15 @@ input:focus-visible,
   color: var(--text);
   font-size: 12px;
   min-height: 0;
+}
+
+.welcome-recent span {
+  min-width: 0;
+}
+
+.welcome-recent .muted {
+  flex: 1;
+  text-align: right;
 }
 
 .welcome-recent:hover {
@@ -1487,6 +1508,12 @@ body header::after {
   font-size: .85em;
   font-style: italic;
   padding-left: 2px;
+}
+
+@media (max-width: 1000px) {
+  #meter-label {
+    display: none;
+  }
 }
 
 #editor > .cm-editor {

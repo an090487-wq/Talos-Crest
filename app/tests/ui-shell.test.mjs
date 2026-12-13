@@ -545,6 +545,15 @@ test("window opens smoothly: hidden until first paint, then faded in", () => {
   assert.match(html, /@keyframes talos-dialog-in/);
 });
 
+test("chrome stays single-row and uncluttered at small widths", () => {
+  assert.doesNotMatch(html, /id="btn-fun"/);
+  assert.doesNotMatch(main, /funMode/);
+  assert.match(html, /footer \{\s*flex-wrap: nowrap;\s*overflow-x: auto;/);
+  assert.match(html, /#arch-open-project \{ flex: 0 0 auto; white-space: nowrap; \}/);
+  assert.match(css, /@media \(max-width: 1000px\) \{\s*#meter-label \{\s*display: none;/);
+  assert.match(css, /\.welcome-inner \{[^}]*width: min\(540px, calc\(100% - 32px\)\);/);
+});
+
 test("commercial polish: SVG tree icons, start screen, compact header", () => {
   assert.match(architecture, /export function fileTypeIconSvg\(entry: ProjectEntry\): \{ svg: string; kind: string \}/);
   assert.match(architecture, /icon\.innerHTML = typed\.svg;/);

@@ -107,8 +107,10 @@
       header, footer { display: flex; align-items: center; gap: var(--space-1); padding: 6px 10px; background: var(--panel); }
       header { position: relative; border-bottom: 1px solid var(--line); flex-wrap: wrap; gap: var(--toolbar-gap); }
       header::after { position: absolute; inset: auto 0 0; height: 2px; content: ""; background: var(--accent); opacity: .72; pointer-events: none; }
-      footer { flex-wrap: wrap; row-gap: 4px; padding: 4px 10px 5px; border-top: 1px solid var(--line); color: var(--muted); font-size: var(--font-sm); }
-      footer button { min-height: 24px; padding: 2px 8px; font-size: 11px; }
+      footer { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: 4px 10px 5px; border-top: 1px solid var(--line); color: var(--muted); font-size: var(--font-sm); }
+      footer::-webkit-scrollbar { display: none; }
+      footer > *:not(#msg) { flex-shrink: 0; }
+      footer button { min-height: 24px; padding: 2px 8px; font-size: 11px; white-space: nowrap; }
       .brand { display: inline-flex; align-items: center; gap: var(--space-2); font-weight: 700; letter-spacing: .12em; color: var(--text); margin-right: var(--space-1); white-space: nowrap; }
       .brand::before { content: none; display: none; }
       .brand-name { letter-spacing: .12em; }
@@ -348,9 +350,10 @@
       #arch-header strong { color: var(--text); white-space: nowrap; }
       #arch-root { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 11px ui-monospace, Menlo, monospace; }
       #arch-toolbar { flex-wrap: wrap; background: var(--bg); }
-      .arch-control-group { display: inline-flex; align-items: center; gap: var(--toolbar-gap); min-width: 0; }
+      .arch-control-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--toolbar-gap); min-width: 0; }
       #arch-filter-actions { flex: 1 1 120px; }
       .arch-icon-btn { min-width: 28px; padding: 2px 6px; font-size: 13px; line-height: 1; }
+      #arch-open-project { flex: 0 0 auto; white-space: nowrap; }
       #arch-filter-options { position: relative; flex: 0 0 auto; }
       #arch-filter-options > summary { display: inline-flex; align-items: center; min-height: var(--control-height-sm); padding: 2px 8px; border: 1px solid var(--line); border-radius: var(--radius-md); color: var(--muted); font-size: var(--font-sm); cursor: pointer; list-style: none; }
       #arch-filter-options > summary::-webkit-details-marker { display: none; }
@@ -763,12 +766,15 @@
         #editor-font { max-width: 145px; }
         #ui-scale { max-width: 92px; }
         footer {
-          flex-wrap: wrap;
+          flex-wrap: nowrap;
+          overflow-x: auto;
+          scrollbar-width: none;
           gap: 6px;
           padding: 6px 8px max(8px, env(safe-area-inset-bottom));
         }
-        #msg { flex: 1 0 100%; order: 2; }
-        #meter { flex: 1 1 100%; order: 3; min-width: 0; }
+        footer::-webkit-scrollbar { display: none; }
+        #msg { flex: 1 1 auto; order: 0; }
+        #meter { flex: 0 0 auto; min-width: 0; }
         #meter-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         footer .spacer { display: none; }
         #market { align-items: stretch; }
@@ -797,8 +803,12 @@
         #arch-message { flex: 0 0 auto; max-height: 42px; overflow: auto; }
         /* On narrow windows keep the docked Explorer usable without
            squeezing the editor below a readable width. */
-        #architecture:not(.fullscreen) { flex: 0 0 min(240px, 52vw); width: min(240px, 52vw); max-width: 320px; }
+        #architecture:not(.fullscreen) { flex: 0 0 min(220px, 58vw); width: min(220px, 58vw); max-width: 320px; }
         #explorer-splitter { display: none; }
+      }
+
+      @media (max-width: 560px) {
+        #architecture:not(.fullscreen) { flex-basis: min(200px, 62vw); width: min(200px, 62vw); }
       }
 
       /* The window can shrink to 360px tall, which leaves the docked Explorer
@@ -1427,7 +1437,6 @@
         <button id="workspace-status" class="mini" data-state="closed" data-watcher="idle" data-indexing="idle" title="No workspace">No workspace</button>
         <span id="msg"></span>
         <span class="spacer"></span>
-        <button id="btn-fun" class="mini">Fun mode: off</button>
         <button id="btn-shortcuts" class="mini" title="Keyboard shortcuts (F1)">Shortcuts</button>
         <span id="meter" data-level="Clean" role="meter" aria-label="Diagnostic pressure" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="No diagnostics">
           <span id="meter-label">Diagnostic pressure</span>

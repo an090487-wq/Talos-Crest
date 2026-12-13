@@ -124,7 +124,7 @@ import {
 } from "./lsp";
 import { openBinaryUi } from "./binary-preview";
 import { openErrorRulesDialog } from "./error-rules-ui";
-import { measure, LABEL, FUN } from "./meter";
+import { measure, LABEL } from "./meter";
 import type { Reading } from "./meter";
 import { openPdf, isPdfFocused, initPdfPane } from "./pdf";
 import { clearExtensionThemePreference, initExtensions, installedSnippets } from "./extensions";
@@ -211,8 +211,6 @@ let view: EditorView;
 let splitView: EditorView | null = null;
 let splitTab: EditorTab | null = null;
 const WELCOME_TEXT = "Welcome to Talos\n\nOpen a file with Ctrl+O, save with Ctrl+S, run with F5.\n";
-let funMode = getWindowValue("talos.fun-mode") === "true";
-let lastReading: Reading | null = null;
 let android = false;
 let productName = "Talos Crest";
 let lastNativeTitle = "";
@@ -1017,13 +1015,12 @@ let meterLevel = "";
 let meterText = "";
 
 function renderMeter(r: Reading) {
-  lastReading = r;
   if (meterLevel !== r.level) {
     meterLevel = r.level;
     $("meter").dataset.level = r.level;
   }
   $("gauge-fill").style.width = Math.max(r.score, 4) + "%";
-  const label = funMode ? FUN[r.level] : LABEL[r.level];
+  const label = LABEL[r.level];
   const text =
     label + " \u00b7 " + r.score + "% \u00b7 " + r.errors + " err \u00b7 " + r.warnings + " warn";
   if (meterText !== text) {
@@ -5148,13 +5145,6 @@ applyBuiltinTheme(activeBuiltinTheme, false);
 applyEditorFont(localStorage.getItem("talos.editor-font") ?? "default");
 applyEditorFontSize(editorFontSize);
 applyUiScale(Number(localStorage.getItem("talos.ui-scale")) || 1);
-$("btn-fun").textContent = funMode ? "Fun mode: on" : "Fun mode: off";
-$("btn-fun").addEventListener("click", () => {
-  funMode = !funMode;
-  setWindowValue("talos.fun-mode", String(funMode));
-  $("btn-fun").textContent = funMode ? "Fun mode: on" : "Fun mode: off";
-  if (lastReading) renderMeter(lastReading);
-});
 for (const b of document.querySelectorAll<HTMLElement>("[data-tab]")) {
   b.addEventListener("click", () => {
     const tab = b.dataset.tab as BottomTab | undefined;
