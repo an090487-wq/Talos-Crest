@@ -421,6 +421,105 @@ input:focus-visible,
   overflow: hidden;
 }
 
+/* The brand mark already says the name; the duplicated window-title
+   label only ever showed as truncated noise next to it. */
+#window-title-text {
+  display: none;
+}
+
+#welcome-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+}
+
+#welcome-overlay.hidden {
+  display: none;
+}
+
+.welcome-inner {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 24px;
+  max-width: 540px;
+  width: 100%;
+  text-align: center;
+}
+
+.welcome-logo {
+  width: 52px;
+  height: 52px;
+  border-radius: 12px;
+  font-size: 26px;
+}
+
+.welcome-inner h1 {
+  margin: 2px 0 0;
+  font-size: 22px;
+  font-weight: 650;
+}
+
+.welcome-tagline {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.welcome-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.welcome-recents {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  margin-top: 10px;
+  text-align: left;
+}
+
+.welcome-recent {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+  min-height: 0;
+}
+
+.welcome-recent:hover {
+  border-color: var(--accent);
+}
+
+.welcome-recent .muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.welcome-hints {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.welcome-hints kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel-2);
+  font: 10px var(--mono-font);
+}
+
 .tc-command-trigger {
   grid-area: search;
   justify-self: center;
@@ -430,7 +529,7 @@ input:focus-visible,
   width: 100%;
   min-width: 0;
   max-width: 560px;
-  min-height: var(--tc-control-height);
+  min-height: min(var(--tc-control-height), 30px);
   padding: 4px 9px;
   border: 1px solid var(--tc-border);
   border-radius: var(--tc-radius-md);
@@ -491,6 +590,10 @@ input:focus-visible,
 
 .tc-header-actions .toolbar-group {
   flex: 0 0 auto;
+}
+
+.tc-header-actions button {
+  min-height: 28px;
 }
 
 .tc-header-actions .toolbar-settings {

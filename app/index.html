@@ -448,6 +448,10 @@
       .arch-tree-row-action { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 2px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; }
       .arch-tree-row-action:hover { color: var(--text); background: var(--surface-raised); }
       .arch-tree-chevron, .arch-tree-icon { flex: 0 0 24px; color: var(--muted); font: 10px var(--mono-font); text-align: center; }
+      .arch-tree-icon svg { display: block; margin: 0 auto; }
+      .arch-tree-icon.icon-code { color: var(--tc-info, #7fb6c6); }
+      .arch-tree-icon.icon-image { color: var(--tc-warning, #e5b567); }
+      .arch-tree-icon.icon-config { color: var(--tc-accent, #42c7b5); }
       .arch-tree-icon.directory { color: var(--accent); }
       .arch-tree-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .arch-tree-badge { flex: 0 0 auto; padding: 0 5px; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); font: 10px var(--ui-font); }
@@ -1188,6 +1192,20 @@
           <div id="main">
             <div id="editor">
               <canvas id="editor-minimap" aria-label="Document minimap"></canvas>
+              <div id="welcome-overlay" class="hidden">
+                <div class="welcome-inner">
+                  <div class="tc-brand-mark welcome-logo" aria-hidden="true"></div>
+                  <h1>Talos Crest</h1>
+                  <p class="welcome-tagline">Offline-first code editor · 56 languages · local AI ready</p>
+                  <div class="welcome-actions">
+                    <button id="welcome-open-folder" class="accent" type="button">Open Folder</button>
+                    <button id="welcome-open-file" type="button">Open File</button>
+                    <button id="welcome-new-file" type="button">New File</button>
+                  </div>
+                  <div id="welcome-recents" class="welcome-recents"></div>
+                  <p class="welcome-hints"><kbd>Ctrl+O</kbd> open · <kbd>Ctrl+K</kbd> commands · <kbd>F5</kbd> run · <kbd>Ctrl+Shift+D</kbd> debug</p>
+                </div>
+              </div>
               <div id="debug-toolbar" class="hidden" role="toolbar" aria-label="Debug controls">
                 <span id="debug-state-label">Stopped</span>
                 <button id="dbg-continue" class="mini" title="Continue (F5)" aria-label="Continue">▶</button>

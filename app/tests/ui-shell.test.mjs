@@ -224,7 +224,7 @@ test("launcher matches the running window so the Talos icon is shown", () => {
 test("the top search bar sits in the header's top row", () => {
   assert.match(css, /"title search windows"\s*"actions actions actions"/);
   assert.match(css, /grid-template-columns: minmax\(0, 1fr\) minmax\(380px, 560px\) minmax\(0, 1fr\)/);
-  assert.match(css, /\.tc-command-trigger \{[\s\S]*?grid-area: search;[\s\S]*?max-width: 560px;[\s\S]*?min-height: var\(--tc-control-height\);/);
+  assert.match(css, /\.tc-command-trigger \{[\s\S]*?grid-area: search;[\s\S]*?max-width: 560px;[\s\S]*?min-height: min\(var\(--tc-control-height\), 30px\);/);
   assert.doesNotMatch(css, /\.tc-command-trigger \{[^}]*min-height: 30px;/);
   assert.match(html, /<\/div>\s*<button id="btn-command-palette"[\s\S]{0,200}<\/button>\s*<div class="tc-row tc-header-actions">/);
   assert.doesNotMatch(html, /<div class="tc-row tc-header-actions">\s*<button id="btn-command-palette"/);
@@ -543,6 +543,18 @@ test("window opens smoothly: hidden until first paint, then faded in", () => {
   assert.match(html, /@keyframes talos-window-in/);
   assert.match(html, /animation: talos-window-in \.28s ease-out/);
   assert.match(html, /@keyframes talos-dialog-in/);
+});
+
+test("commercial polish: SVG tree icons, start screen, compact header", () => {
+  assert.match(architecture, /export function fileTypeIconSvg\(entry: ProjectEntry\): \{ svg: string; kind: string \}/);
+  assert.match(architecture, /icon\.innerHTML = typed\.svg;/);
+  assert.match(html, /id="welcome-overlay"/);
+  assert.match(html, /id="welcome-open-folder"/);
+  assert.match(html, /id="welcome-recents"/);
+  assert.match(main, /function syncWelcomeOverlay\(\): void/);
+  assert.match(main, /const WELCOME_TEXT = "Welcome to Talos/);
+  assert.match(css, /#window-title-text \{\s*display: none;/);
+  assert.match(css, /\.tc-header-actions button \{\s*min-height: 28px;/);
 });
 
 test("creators can scaffold, validate, and install their own extensions", () => {

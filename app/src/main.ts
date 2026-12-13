@@ -210,6 +210,7 @@ let tabSessionTimer = 0;
 let view: EditorView;
 let splitView: EditorView | null = null;
 let splitTab: EditorTab | null = null;
+const WELCOME_TEXT = "Welcome to Talos\n\nOpen a file with Ctrl+O, save with Ctrl+S, run with F5.\n";
 let funMode = getWindowValue("talos.fun-mode") === "true";
 let lastReading: Reading | null = null;
 let android = false;
@@ -2005,6 +2006,42 @@ async function toggleSplitEditor(force?: boolean): Promise<void> {
   });
 }
 
+async function renderWelcomeRecents(): Promise<void> {
+  const host = $("welcome-recents");
+  host.textContent = "";
+  try {
+    const items = await invoke<Array<{ name?: string; path?: string }>>("list_recent_workspaces");
+    for (const item of items.slice(0, 5)) {
+      if (!item.path) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "welcome-recent";
+      const label = document.createElement("span");
+      label.textContent = item.name ?? item.path;
+      const path = document.createElement("span");
+      path.className = "muted";
+      path.textContent = item.path;
+      button.append(label, path);
+      const targetPath = item.path;
+      button.addEventListener("click", () => openWorkspace(targetPath));
+      host.appendChild(button);
+    }
+  } catch {
+    // Recent projects are best-effort garnish on the start screen.
+  }
+}
+
+function syncWelcomeOverlay(): void {
+  const overlay = $("welcome-overlay");
+  const doc = view.state.doc;
+  const show = Boolean(
+    activeTab && !activeTab.path && !documentIsDirty(doc)
+    && (doc.toString() === WELCOME_TEXT || doc.length === 0),
+  );
+  overlay.classList.toggle("hidden", !show);
+  if (show) void renderWelcomeRecents();
+}
+
 function installSplitResizer(): void {
   const handle = $("editor-splitter");
   const host = $("editor-secondary");
@@ -2577,6 +2614,7 @@ function activateEditorTab(tab: EditorTab | undefined) {
   view.dispatch({ effects: setDebugLineEffect.of(null) });
   scheduleSemanticTokens(view);
   scheduleInlayHints(view);
+  syncWelcomeOverlay();
   linterProblemRows = tab.problemRows;
   runProblemRows = tab.runProblemRows ?? [];
   problemRows = [...linterProblemRows, ...runProblemRows];
@@ -4576,6 +4614,7 @@ function createEditorState(doc: string, previous?: EditorState): EditorState {
           scheduleLspSync();
           scheduleSemanticTokens(view);
           scheduleInlayHints(view);
+          syncWelcomeOverlay();
           scheduleChangeVerification();
           scheduleAutosave();
           // Auto-detect language for any tab that still has no mode. This
@@ -4662,9 +4701,7 @@ function replaceDocument(doc: string, saved: boolean) {
 registerShortcuts(SHORTCUTS);
 
 view = new EditorView({
-  state: createEditorState(
-    "Welcome to Talos\n\nOpen a file with Ctrl+O, save with Ctrl+S, run with F5.\n"
-  ),
+  state: createEditorState(WELCOME_TEXT),
   parent: $("editor"),
 });
 setLspDefinitionHandler(openDefinitionAt);
@@ -4759,6 +4796,15 @@ document.addEventListener("talos:canvas-close", () => {
 });
 $("btn-outline").addEventListener("click", () => toggleOutline());
 $("outline-close").addEventListener("click", () => toggleOutline(false));
+$("welcome-open-folder").addEventListener("click", () => ($("arch-open-project") as HTMLButtonElement).click());
+$("welcome-open-file").addEventListener("click", () => ($("btn-open") as HTMLButtonElement).click());
+$("welcome-new-file").addEventListener("click", () => void createExplorerEntry("file"));
+$("welcome-overlay").addEventListener("click", (event) => {
+  if (event.target === $("welcome-overlay")) {
+    $("welcome-overlay").classList.add("hidden");
+    view.focus();
+  }
+});
 $("dbg-continue").addEventListener("click", () => void debugStep("continue"));
 $("dbg-step-over").addEventListener("click", () => void debugStep("next"));
 $("dbg-step-in").addEventListener("click", () => void debugStep("stepIn"));
@@ -5374,6 +5420,7 @@ initAiPasteUi({ insert: insertPastedCode });
 initSqlWorkbench();
 initMinimap();
 renderMeter(measure([], 1));
+syncWelcomeOverlay();
 // The window starts hidden and is shown on the first painted frames, so
 // opening feels like a fade-in instead of a white pop. A backend watchdog
 // force-shows it after a few seconds if this ever fails to run.

@@ -1193,9 +1193,15 @@ function renderFileTree() {
       row.appendChild(spacer);
     }
     const icon = document.createElement("span");
-    icon.className = `arch-tree-icon ${entry.kind}`;
-    icon.textContent = entryIcon(entry);
-    styleExplorerIcon(icon);
+    if (activeIconPack) {
+      icon.className = `arch-tree-icon ${entry.kind}`;
+      icon.textContent = entryIcon(entry);
+      styleExplorerIcon(icon);
+    } else {
+      const typed = fileTypeIconSvg(entry);
+      icon.className = `arch-tree-icon ${entry.kind} icon-${typed.kind}`;
+      icon.innerHTML = typed.svg;
+    }
     icon.setAttribute("aria-hidden", "true");
     const name = document.createElement("span");
     name.className = "arch-tree-name";
@@ -1287,6 +1293,32 @@ function renderFileTree() {
   $("arch-export").toggleAttribute("disabled", !scan || rows.length === 0);
   $("arch-export-png").toggleAttribute("disabled", !scan || rows.length === 0);
   $("arch-focus").setAttribute("disabled", "true");
+}
+
+// Built-in line icons (Talos's own minimal set) used when no icon pack is
+// installed, so the tree reads as finished product rather than text tokens.
+const FOLDER_ICON_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 4.8a1 1 0 0 1 1-1h2.7l1.6 1.9h6.7a1 1 0 0 1 1 1v5.1a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/></svg>`;
+const FILE_ICON_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.5h4.5L12 5v9.5H4z"/><path d="M8.5 1.5V5H12"/></svg>`;
+const CODE_ICON_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.5h4.5L12 5v9.5H4z"/><path d="M8.5 1.5V5H12"/><path d="M6.2 8.2 5 9.6l1.2 1.4M9.8 8.2l1.2 1.4-1.2 1.4"/></svg>`;
+const IMAGE_ICON_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.5h4.5L12 5v9.5H4z"/><path d="M8.5 1.5V5H12"/><circle cx="6.3" cy="8" r="1"/><path d="M4.5 12.2l2.3-2.3 1.8 1.8 1.5-1.5 1.4 1.4"/></svg>`;
+const BRACES_ICON_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true"><path d="M6.2 2.8H4.6v2.8L3 7.2l1.6 1.6v2.9h1.6M9.8 2.8h1.6v2.8L13 7.2l-1.6 1.6v2.9H9.8"/></svg>`;
+const GEAR_ICON_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="1.8"/><path d="M8 1.8v2.6M8 11.6v2.6M1.8 8h2.6M11.6 8h2.6M3.6 3.6l1.8 1.8M10.6 10.6l1.8 1.8M12.4 3.6l-1.8 1.8M5.4 10.6l-1.8 1.8"/></svg>`;
+
+export function fileTypeIconSvg(entry: ProjectEntry): { svg: string; kind: string } {
+  if (entry.kind === "directory") return { svg: FOLDER_ICON_SVG, kind: "folder" };
+  const ext = entry.extension.toLowerCase();
+  const name = entry.name.toLowerCase();
+  if (["png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp"].includes(ext)) {
+    return { svg: IMAGE_ICON_SVG, kind: "image" };
+  }
+  if (["json", "jsonc"].includes(ext)) return { svg: BRACES_ICON_SVG, kind: "json" };
+  if (ext === "toml" || ["cargo.toml", "package.json", "makefile", "dockerfile"].includes(name)) {
+    return { svg: GEAR_ICON_SVG, kind: "config" };
+  }
+  if (["ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "rs", "go", "java", "c", "h", "cpp", "cc", "hpp", "cs", "rb", "php", "swift", "kt", "scala", "lua", "sh", "bash", "zsh", "html", "htm", "css", "scss", "sql", "md", "markdown", "yaml", "yml", "xml"].includes(ext)) {
+    return { svg: CODE_ICON_SVG, kind: "code" };
+  }
+  return { svg: FILE_ICON_SVG, kind: "file" };
 }
 
 function entryIcon(entry: ProjectEntry): string {
