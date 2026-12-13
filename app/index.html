@@ -654,6 +654,8 @@
       .canvas-layer.active { border-color: var(--line); border-left-color: var(--accent); background: var(--surface-raised); }
       .canvas-layer-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-sm); }
       .canvas-layer-name[data-hidden="true"] { color: var(--muted); text-decoration: line-through; }
+      .canvas-layer-blend { flex: 0 0 92px; max-width: 92px; min-height: 24px; font-size: 11px; padding: 1px 2px; }
+      #canvas-histogram { width: 100%; height: 72px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
       .canvas-layer button { min-height: 24px; padding: 1px 6px; font-size: var(--font-sm); }
       .canvas-layer input[type="range"] { width: 64px; accent-color: var(--accent); }
       #canvas-status { display: flex; flex: 0 0 30px; align-items: center; gap: var(--space-3); padding: 0 var(--space-3); border-top: 1px solid var(--line); background: var(--panel); color: var(--muted); font-size: var(--font-sm); }
@@ -1779,6 +1781,7 @@
           <div class="canvas-tool-divider"></div>
           <button type="button" data-canvas-tool="brush" aria-pressed="false" title="Brush (B)">✎</button>
           <button type="button" data-canvas-tool="eraser" aria-pressed="false" title="Eraser (X)">◌</button>
+          <button type="button" data-canvas-tool="bucket" aria-pressed="false" title="Paint bucket fill (F)">⬒</button>
           <button type="button" data-canvas-tool="text" aria-pressed="false" title="Text (T)">T</button>
           <div class="canvas-tool-divider"></div>
           <button type="button" data-canvas-tool="line" aria-pressed="false" title="Line (L)">╱</button>
@@ -1790,6 +1793,7 @@
           <button type="button" data-canvas-tool="polygon" aria-pressed="false" title="Regular polygon (P)">⬡</button>
           <button type="button" data-canvas-tool="callout" aria-pressed="false" title="Numbered callout (K)">①</button>
           <button type="button" data-canvas-tool="highlight" aria-pressed="false" title="Highlight region (Y)">▨</button>
+          <button type="button" data-canvas-tool="gradient" aria-pressed="false" title="Gradient fill (G)">◐</button>
           <div class="canvas-tool-divider"></div>
           <button type="button" data-canvas-tool="measure" aria-pressed="false" title="Measure pixels (M)">⌁</button>
           <button type="button" data-canvas-tool="eyedropper" aria-pressed="false" title="Pick a color (I)">⊕</button>
@@ -1867,6 +1871,8 @@
             <label>Photo denoise <input id="canvas-denoise" type="range" min="0" max="100" value="20" /></label>
             <label>Photo sharpen <input id="canvas-sharpen" type="range" min="0" max="100" value="30" /></label>
             <button id="canvas-cleanup-photo" type="button" class="mini" title="Edge-aware denoise plus unsharp mask">Clean up photo</button>
+            <label>Enhance clarity <input id="canvas-clarity" type="range" min="0" max="100" value="60" /></label>
+            <button id="canvas-enhance" type="button" class="mini accent" title="Denoise, Richardson-Lucy deconvolution for blur, multi-scale sharpen, gentle tone lift">Enhance clarity</button>
             <label class="canvas-two-col">Upscale width <input id="canvas-upscale-width" type="number" min="1" max="20000" aria-label="Upscale width" /></label>
             <label class="canvas-two-col">Height <input id="canvas-upscale-height" type="number" min="1" max="20000" aria-label="Upscale height" /></label>
             <label>Scale factor
@@ -1928,10 +1934,16 @@
             <label>Shape fill <input id="canvas-fill-color" type="color" value="#59c7d4" aria-label="Shape fill color" /></label>
             <label>Size <input id="canvas-brush-size" type="number" min="1" max="200" value="8" aria-label="Brush size" /></label>
             <label>Opacity % <input id="canvas-opacity" type="number" min="1" max="100" value="100" aria-label="Brush opacity" /></label>
+            <label>Fill tolerance <input id="canvas-fill-tolerance" type="number" min="0" max="255" value="32" aria-label="Paint bucket tolerance" /></label>
             <label>Font <input id="canvas-font-size" type="number" min="6" max="200" value="20" aria-label="Text font size" /></label>
             <label class="canvas-two-col">Fill shapes <input id="canvas-shape-filled" type="checkbox" /></label>
             <label>Polygon sides <input id="canvas-shape-sides" type="number" min="3" max="24" value="6" aria-label="Polygon sides" /></label>
             <button id="canvas-reset-callouts" type="button" class="mini">Reset callout numbers</button>
+          </section>
+          <section class="canvas-section">
+            <header><h3>Histogram</h3></header>
+            <canvas id="canvas-histogram" width="260" height="72" aria-label="Color histogram"></canvas>
+            <div class="muted">Red · Green · Blue distribution of the flattened image.</div>
           </section>
           <section class="canvas-section">
             <header><h3>Color inspector</h3></header>

@@ -170,6 +170,27 @@ export function normalizeOpacity(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
 
+export const BLEND_MODES = [
+  { value: "source-over", label: "Normal" },
+  { value: "multiply", label: "Multiply" },
+  { value: "screen", label: "Screen" },
+  { value: "overlay", label: "Overlay" },
+  { value: "darken", label: "Darken" },
+  { value: "lighten", label: "Lighten" },
+  { value: "color-dodge", label: "Color dodge" },
+  { value: "color-burn", label: "Color burn" },
+  { value: "hard-light", label: "Hard light" },
+  { value: "soft-light", label: "Soft light" },
+  { value: "difference", label: "Difference" },
+  { value: "exclusion", label: "Exclusion" },
+] as const;
+
+export type BlendMode = (typeof BLEND_MODES)[number]["value"];
+
+export function normalizeBlendMode(value: unknown): BlendMode {
+  return BLEND_MODES.some((mode) => mode.value === value) ? (value as BlendMode) : "source-over";
+}
+
 export function reorderLayers(layers: LayerInfo[], from: number, to: number): LayerInfo[] {
   if (from < 0 || from >= layers.length || to < 0 || to >= layers.length || from === to) {
     return [...layers];

@@ -29,6 +29,7 @@ const {
   historyOptionsForBytes,
   nextLayerName,
   normalizeOpacity,
+  normalizeBlendMode,
   reorderLayers,
   resizeDimensions,
   rotateDimensions,
@@ -59,8 +60,11 @@ const {
   applyFilter,
   applyGrading,
   cleanupLogoPixels,
+  computeHistogram,
   cropWithPaddingPixels,
   denoisePixels,
+  enhanceClarityPixels,
+  floodFillPixels,
   exposureMultiplier,
   extractPalette,
   isNeutralGrading,
@@ -566,4 +570,56 @@ test("Canvas optimization controls and worker requests are wired", () => {
   assert.match(ui, /exportPathWithScale\(normalized, scale\)/);
   assert.match(ui, /const scales = multiDensity \? \[1, 2, 3\] : \[1\];/);
   assert.match(ui, /encodeExportBitmap\(bitmap, item\.size, mime, quality, background\)/);
+});
+
+test("blend modes normalize to source-over for unknown values", () => {
+  assert.equal(normalizeBlendMode("multiply"), "multiply");
+  assert.equal(normalizeBlendMode("overlay"), "overlay");
+  assert.equal(normalizeBlendMode("normal"), "source-over");
+  assert.equal(normalizeBlendMode(undefined), "source-over");
+  assert.equal(normalizeBlendMode(""), "source-over");
+});
+
+test("flood fill replaces only the contiguous matching region", () => {
+  const image = pixelImage(4, 3, (x) => (x < 2 ? [255, 0, 0, 255] : [0, 0, 255, 255]));
+  const filled = floodFillPixels(image, 0, 1, { r: 0, g: 255, b: 0, a: 255 }, 0);
+  assert.deepEqual([...filled.data.slice(0, 4)], [0, 255, 0, 255]);
+  assert.deepEqual([...filled.data.slice(8, 12)], [0, 0, 255, 255]);
+  assert.deepEqual([...filled.data.slice(12, 16)], [0, 0, 255, 255]);
+  assert.deepEqual([...image.data.slice(0, 4)], [255, 0, 0, 255]);
+  const soft = pixelImage(3, 1, (x) => [100 + x * 4, 100, 100, 255]);
+  const tolerant = floodFillPixels(soft, 0, 0, { r: 0, g: 0, b: 0, a: 255 }, 16);
+  assert.deepEqual([...tolerant.data.slice(8, 12)], [0, 0, 0, 255]);
+});
+
+test("histogram counts channel bins", () => {
+  const image = pixelImage(2, 1, (x) => (x === 0 ? [255, 0, 0, 255] : [0, 0, 0, 0]));
+  const hist = computeHistogram(image, 64);
+  assert.equal(hist.bins, 64);
+  assert.equal(hist.red[63], 1);
+  assert.equal(hist.red[0], 1);
+  assert.equal(hist.alpha[63], 1);
+  assert.equal(hist.alpha[0], 1);
+});
+
+test("enhance clarity sharpens a soft step edge and is identity at zero", () => {
+  const soft = pixelImage(24, 8, (x) => {
+    const t = Math.max(0, Math.min(1, (x - 8) / 7));
+    const v = Math.round(40 + t * 160);
+    return [v, v, v, 255];
+  });
+  const untouched = enhanceClarityPixels(soft, { denoise: 0, sharpen: 0, clarity: 0 });
+  assert.deepEqual([...untouched.data], [...soft.data]);
+  const enhanced = enhanceClarityPixels(soft, { denoise: 0, sharpen: 60, clarity: 70 });
+  const edgeEnergy = (img) => {
+    let total = 0;
+    for (let y = 0; y < img.height; y++) {
+      for (let x = 1; x < img.width; x++) {
+        total += Math.abs(img.data[(y * img.width + x) * 4] - img.data[(y * img.width + x - 1) * 4]);
+      }
+    }
+    return total;
+  };
+  assert.ok(edgeEnergy(enhanced) > edgeEnergy(soft) * 1.1, "enhancement should steepen the edge");
+  assert.equal(enhanced.data[3], 255);
 });

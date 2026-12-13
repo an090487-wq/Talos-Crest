@@ -610,6 +610,267 @@ export function lanczosResize(image: PixelImage, width: number, height: number):
   return { width: targetWidth, height: targetHeight, data };
 }
 
+/** Separable sliding-window box blur (radius clamped 1..8), RGB only. */
+export function boxBlurRadiusPixels(image: PixelImage, radius = 2): PixelImage {
+  const width = Math.max(0, Math.floor(image.width));
+  const height = Math.max(0, Math.floor(image.height));
+  const r = Math.max(1, Math.min(8, Math.round(radius) || 1));
+  const source = image.data;
+  const horizontal = new Uint8ClampedArray(source.length);
+  const output = new Uint8ClampedArray(source.length);
+  const windowSize = r * 2 + 1;
+  for (let y = 0; y < height; y++) {
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    for (let x = -r; x <= r; x++) {
+      const xx = Math.max(0, Math.min(width - 1, x));
+      const offset = (y * width + xx) * 4;
+      sumR += source[offset];
+      sumG += source[offset + 1];
+      sumB += source[offset + 2];
+    }
+    for (let x = 0; x < width; x++) {
+      const offset = (y * width + x) * 4;
+      horizontal[offset] = sumR / windowSize;
+      horizontal[offset + 1] = sumG / windowSize;
+      horizontal[offset + 2] = sumB / windowSize;
+      horizontal[offset + 3] = source[offset + 3];
+      const outX = Math.min(width - 1, x + r + 1);
+      const inX = Math.max(0, x - r);
+      const outOffset = (y * width + outX) * 4;
+      const inOffset = (y * width + inX) * 4;
+      sumR += source[outOffset] - source[inOffset];
+      sumG += source[outOffset + 1] - source[inOffset + 1];
+      sumB += source[outOffset + 2] - source[inOffset + 2];
+    }
+  }
+  for (let x = 0; x < width; x++) {
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    for (let y = -r; y <= r; y++) {
+      const yy = Math.max(0, Math.min(height - 1, y));
+      const offset = (yy * width + x) * 4;
+      sumR += horizontal[offset];
+      sumG += horizontal[offset + 1];
+      sumB += horizontal[offset + 2];
+    }
+    for (let y = 0; y < height; y++) {
+      const offset = (y * width + x) * 4;
+      output[offset] = sumR / windowSize;
+      output[offset + 1] = sumG / windowSize;
+      output[offset + 2] = sumB / windowSize;
+      output[offset + 3] = source[offset + 3];
+      const outY = Math.min(height - 1, y + r + 1);
+      const inY = Math.max(0, y - r);
+      const outOffset = (outY * width + x) * 4;
+      const inOffset = (inY * width + x) * 4;
+      sumR += horizontal[outOffset] - horizontal[inOffset];
+      sumG += horizontal[outOffset + 1] - horizontal[inOffset + 1];
+      sumB += horizontal[outOffset + 2] - horizontal[inOffset + 2];
+    }
+  }
+  return { width, height, data: output };
+}
+
+function convolve3x3(source: Float32Array, width: number, height: number, kernel: readonly number[]): Float32Array {
+  const output = new Float32Array(source.length);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let sum = 0;
+      for (let ky = -1; ky <= 1; ky++) {
+        const yy = Math.max(0, Math.min(height - 1, y + ky));
+        for (let kx = -1; kx <= 1; kx++) {
+          const xx = Math.max(0, Math.min(width - 1, x + kx));
+          sum += source[(yy * width + xx)] * kernel[(ky + 1) * 3 + kx + 1];
+        }
+      }
+      output[y * width + x] = sum;
+    }
+  }
+  return output;
+}
+
+/**
+ * Richardson–Lucy deconvolution against a small Gaussian blur kernel —
+ * the standard way to partly undo optical/camera blur. It recovers edge
+ * contrast that sharpening alone cannot, at the cost of some ringing on
+ * very soft images, so strength/iterations are deliberately modest and
+ * the result is blended back toward the input.
+ */
+export function richardsonLucyPixels(image: PixelImage, iterations = 6, strength = 0.7): PixelImage {
+  const width = Math.max(0, Math.floor(image.width));
+  const height = Math.max(0, Math.floor(image.height));
+  const output = copyPixels(image);
+  if (width < 3 || height < 3) return output;
+  const turns = Math.max(1, Math.min(12, Math.round(iterations) || 1));
+  const blend = Math.max(0, Math.min(1, finite(strength, 0.7)));
+  if (!blend) return output;
+  const kernel = [1 / 16, 2 / 16, 1 / 16, 2 / 16, 4 / 16, 2 / 16, 1 / 16, 2 / 16, 1 / 16];
+  const count = width * height;
+  for (let channel = 0; channel < 3; channel++) {
+    const observed = new Float32Array(count);
+    for (let i = 0; i < count; i++) observed[i] = image.data[i * 4 + channel];
+    let estimate = new Float32Array(observed);
+    for (let turn = 0; turn < turns; turn++) {
+      const blurred = convolve3x3(estimate, width, height, kernel);
+      const ratio = new Float32Array(count);
+      for (let i = 0; i < count; i++) ratio[i] = observed[i] / (blurred[i] + 1e-4);
+      const correction = convolve3x3(ratio, width, height, kernel);
+      for (let i = 0; i < count; i++) estimate[i] *= correction[i];
+    }
+    for (let i = 0; i < count; i++) {
+      const offset = i * 4 + channel;
+      const recovered = estimate[i];
+      output.data[offset] = image.data[offset] + (recovered - image.data[offset]) * blend;
+    }
+  }
+  return output;
+}
+
+export interface EnhanceOptions {
+  denoise?: number;
+  sharpen?: number;
+  clarity?: number;
+}
+
+/**
+ * Photo enhancement pipeline: edge-preserving denoise first (so sharpening
+ * does not amplify noise), then Richardson–Lucy deconvolution for blur,
+ * then multi-scale unsharp mask, plus a gentle contrast/saturation lift.
+ * This recovers perceived sharpness from soft photos; it cannot invent
+ * detail that the sensor never captured.
+ */
+export function enhanceClarityPixels(image: PixelImage, options: EnhanceOptions = {}): PixelImage {
+  const denoise = clamp(finite(options.denoise ?? 20, 20), 0, 100);
+  const sharpen = clamp(finite(options.sharpen ?? 30, 30), 0, 100);
+  const clarity = clamp(finite(options.clarity ?? 50, 50), 0, 100);
+  let result = denoise > 0 ? denoisePixels(image, denoise) : copyPixels(image);
+  const pixels = result.width * result.height;
+  if (clarity > 0) {
+    const iterations = pixels > 4_000_000 ? 4 : Math.round(3 + (clarity / 100) * 7);
+    result = richardsonLucyPixels(result, iterations, 0.35 + (clarity / 100) * 0.5);
+  }
+  if (sharpen > 0) {
+    const fine = sharpen * 0.55;
+    const wide = sharpen * 0.35;
+    result = unsharpMaskRadius(result, fine, 1);
+    result = unsharpMaskRadius(result, wide, 3);
+  }
+  if (clarity > 0 || sharpen > 0) {
+    result = applyGrading(result, {
+      contrast: clarity * 0.12,
+      saturation: clarity * 0.12,
+      vibrance: clarity * 0.08,
+    });
+  }
+  return result;
+}
+
+function unsharpMaskRadius(image: PixelImage, amount: number, radius: number): PixelImage {
+  const strength = clamp(finite(amount, 0), 0, 100) / 100;
+  const output = copyPixels(image);
+  if (!strength) return output;
+  const blurred = boxBlurRadiusPixels(image, radius);
+  for (let index = 0; index < output.width * output.height; index++) {
+    const offset = index * 4;
+    for (let channel = 0; channel < 3; channel++) {
+      output.data[offset + channel] = image.data[offset + channel]
+        + (image.data[offset + channel] - blurred.data[offset + channel]) * strength;
+    }
+  }
+  return output;
+}
+
+export interface FloodFillColor {
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+}
+
+/**
+ * Tolerance flood fill: replaces the contiguous region whose pixels are
+ * within `tolerance` (max per-channel difference) of the seed pixel.
+ */
+export function floodFillPixels(
+  image: PixelImage,
+  startX: number,
+  startY: number,
+  fill: FloodFillColor,
+  tolerance = 32,
+): PixelImage {
+  const width = Math.max(0, Math.floor(image.width));
+  const height = Math.max(0, Math.floor(image.height));
+  const output = new Uint8ClampedArray(image.data);
+  if (!width || !height) return { width, height, data: output };
+  const tol = clamp(Math.round(finite(tolerance, 32)), 0, 255);
+  const sx = Math.max(0, Math.min(width - 1, Math.floor(finite(startX, 0))));
+  const sy = Math.max(0, Math.min(height - 1, Math.floor(finite(startY, 0))));
+  const seedOffset = (sy * width + sx) * 4;
+  const targetR = image.data[seedOffset];
+  const targetG = image.data[seedOffset + 1];
+  const targetB = image.data[seedOffset + 2];
+  const targetA = image.data[seedOffset + 3];
+  if (targetR === fill.r && targetG === fill.g && targetB === fill.b && targetA === fill.a) {
+    return { width, height, data: output };
+  }
+  const matches = (offset: number) => Math.max(
+    Math.abs(image.data[offset] - targetR),
+    Math.abs(image.data[offset + 1] - targetG),
+    Math.abs(image.data[offset + 2] - targetB),
+    Math.abs(image.data[offset + 3] - targetA),
+  ) <= tol;
+  const visited = new Uint8Array(width * height);
+  const stack: number[] = [sy * width + sx];
+  while (stack.length) {
+    const pixelIndex = stack.pop()!;
+    if (visited[pixelIndex]) continue;
+    visited[pixelIndex] = 1;
+    const offset = pixelIndex * 4;
+    if (!matches(offset)) continue;
+    output[offset] = fill.r;
+    output[offset + 1] = fill.g;
+    output[offset + 2] = fill.b;
+    output[offset + 3] = fill.a;
+    const x = pixelIndex % width;
+    const y = Math.floor(pixelIndex / width);
+    if (x > 0) stack.push(pixelIndex - 1);
+    if (x < width - 1) stack.push(pixelIndex + 1);
+    if (y > 0) stack.push(pixelIndex - width);
+    if (y < height - 1) stack.push(pixelIndex + width);
+  }
+  return { width, height, data: output };
+}
+
+export interface Histogram {
+  bins: number;
+  red: number[];
+  green: number[];
+  blue: number[];
+  alpha: number[];
+}
+
+export function computeHistogram(image: PixelImage, bins = 64): Histogram {
+  const count = Math.max(8, Math.min(256, Math.round(finite(bins, 64)) || 64));
+  const red = new Array<number>(count).fill(0);
+  const green = new Array<number>(count).fill(0);
+  const blue = new Array<number>(count).fill(0);
+  const alpha = new Array<number>(count).fill(0);
+  const pixels = Math.max(0, Math.floor(image.width)) * Math.max(0, Math.floor(image.height));
+  const stride = pixels > 1_000_000 ? Math.ceil(pixels / 1_000_000) : 1;
+  for (let i = 0; i < pixels; i += stride) {
+    const offset = i * 4;
+    if (offset + 3 >= image.data.length) break;
+    red[Math.min(count - 1, (image.data[offset] * count) >> 8)] += 1;
+    green[Math.min(count - 1, (image.data[offset + 1] * count) >> 8)] += 1;
+    blue[Math.min(count - 1, (image.data[offset + 2] * count) >> 8)] += 1;
+    alpha[Math.min(count - 1, (image.data[offset + 3] * count) >> 8)] += 1;
+  }
+  return { bins: count, red, green, blue, alpha };
+}
+
 export function upscalePixels(
   image: PixelImage,
   width: number,

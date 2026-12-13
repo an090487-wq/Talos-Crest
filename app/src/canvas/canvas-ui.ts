@@ -7,29 +7,29 @@ import { fileNameFromPath, readBytes, writeBytes } from "../platform";
 import { getWindowValue, removeWindowValue, setWindowValue } from "../window-state";
 import { askText } from "../ui/dialogs";
 import {
-  ASSET_PRESETS, BoundedHistory, DEFAULT_MAX_PIXELS, DEFAULT_PREVIEW_PIXELS, EXPORT_PRESETS,
+  ASSET_PRESETS, BLEND_MODES, BoundedHistory, DEFAULT_MAX_PIXELS, DEFAULT_PREVIEW_PIXELS, EXPORT_PRESETS,
   MAX_DOCUMENT_PIXELS, adjustCropRect, arrowHeadPoints, brushBounds, clampRect,
   constrainSquare, estimateRgbaBytes, exportExtensionForMime, exportPathWithScale, fitWithin, hexToRgb,
   historyOptionsForBytes,
-  isValidDocumentSize, lineEndpoints, measureBetween, nextLayerName, normalizeColor, normalizeExportPath,
+  isValidDocumentSize, lineEndpoints, measureBetween, nextLayerName, normalizeBlendMode, normalizeColor, normalizeExportPath,
   normalizeOpacity, regularPolygonPoints, reorderLayers, resizeDimensions, rgbToHex, rgbToHsl,
-  snapPoint, starPoints, unionRect, type CropHandle, type Point, type Rect, type Size,
+  snapPoint, starPoints, unionRect, type BlendMode, type CropHandle, type Point, type Rect, type Size,
 } from "./image-core";
 import {
-  applyFilter, applyGrading, BLUR_CSS, boxBlurPixels, cleanupLogoPixels, cropWithPaddingPixels,
-  extractPalette as extractPalettePixels, isNeutralGrading, NEUTRAL_GRADING, normalizeGrading,
+  applyFilter, applyGrading, BLUR_CSS, boxBlurPixels, cleanupLogoPixels, computeHistogram, cropWithPaddingPixels,
+  enhanceClarityPixels, extractPalette as extractPalettePixels, floodFillPixels, isNeutralGrading, NEUTRAL_GRADING, normalizeGrading,
   photoCleanupPixels, removeBackgroundPixels, trimBounds, trimPixels, upscalePixels,
   type FilterName, type Grading, type PixelImage,
 } from "./image-pixels";
 import type { ImageRequest, WorkerResponse } from "./image-requests";
 
 type Tool =
-  | "select" | "crop" | "pan" | "zoom" | "brush" | "eraser" | "text"
+  | "select" | "crop" | "pan" | "zoom" | "brush" | "eraser" | "bucket" | "gradient" | "text"
   | "line" | "rect" | "ellipse" | "arrow" | "triangle" | "star" | "polygon"
   | "callout" | "highlight" | "measure" | "eyedropper";
 
 const CANVAS_TOOLS: Tool[] = [
-  "select", "crop", "brush", "eraser", "text", "line", "rect", "ellipse",
+  "select", "crop", "brush", "eraser", "bucket", "gradient", "text", "line", "rect", "ellipse",
   "arrow", "triangle", "star", "polygon", "callout", "highlight", "measure", "eyedropper", "pan", "zoom",
 ];
 const DEFAULT_MIME: Record<string, string> = {
@@ -48,6 +48,7 @@ interface Layer {
   name: string;
   visible: boolean;
   opacity: number;
+  blendMode: BlendMode;
   canvas: HTMLCanvasElement;
 }
 
@@ -207,7 +208,8 @@ function capture(): Snapshot {
     height,
     activeIndex,
     layers: layers.map((layer) => ({
-      id: layer.id, name: layer.name, visible: layer.visible, opacity: layer.opacity, canvas: cloneCanvas(layer.canvas),
+      id: layer.id, name: layer.name, visible: layer.visible, opacity: layer.opacity,
+      blendMode: layer.blendMode, canvas: cloneCanvas(layer.canvas),
     })),
   };
 }
@@ -345,6 +347,7 @@ function composite(region?: Rect): void {
   for (const layer of layers) {
     if (!layer.visible || layer.opacity <= 0) continue;
     ctx.globalAlpha = normalizeOpacity(layer.opacity);
+    ctx.globalCompositeOperation = layer.blendMode;
     if (dirty) {
       ctx.drawImage(layer.canvas, dirty.x, dirty.y, dirty.width, dirty.height, dirty.x, dirty.y, dirty.width, dirty.height);
     } else {
@@ -352,6 +355,7 @@ function composite(region?: Rect): void {
     }
   }
   ctx.restore();
+  scheduleHistogram();
 }
 
 function scheduleComposite(region?: Rect): void {
@@ -421,6 +425,24 @@ function renderLayers(): void {
     name.title = index === 0 ? "Background · double-click to rename" : "Double-click to rename";
     name.addEventListener("dblclick", () => void renameLayer(layer));
 
+    const blend = document.createElement("select");
+    blend.className = "canvas-layer-blend mini";
+    blend.title = "Layer blend mode";
+    blend.setAttribute("aria-label", `${layer.name} blend mode`);
+    for (const mode of BLEND_MODES) {
+      const option = document.createElement("option");
+      option.value = mode.value;
+      option.textContent = mode.label;
+      blend.appendChild(option);
+    }
+    blend.value = layer.blendMode;
+    blend.addEventListener("change", () => {
+      layer.blendMode = normalizeBlendMode(blend.value);
+      invalidateDocument();
+      pushHistory("Layer blend mode");
+      composite();
+    });
+
     const slider = document.createElement("input");
     slider.type = "range";
     slider.min = "0";
@@ -443,9 +465,9 @@ function renderLayers(): void {
       composite();
     });
 
-    row.append(eye, name, slider);
+    row.append(eye, name, blend, slider);
     row.addEventListener("click", (event) => {
-      if (event.target === slider || event.target === eye) return;
+      if (event.target === slider || event.target === eye || event.target === blend) return;
       activeIndex = index;
       renderLayers();
       status(`${layer.name} selected.`);
@@ -580,7 +602,7 @@ function fallbackBitmap(request: ImageRequest): Promise<ImageBitmap> {
   const bitmap = request.bitmap;
   if (
     request.type === "trim" || request.type === "cleanupLogo" || request.type === "cropPad"
-    || request.type === "photoCleanup" || request.type === "upscale"
+    || request.type === "photoCleanup" || request.type === "enhance" || request.type === "upscale"
   ) {
     const source = createLayerCanvas(bitmap.width, bitmap.height);
     const sourceCtx = context2d(source);
@@ -594,6 +616,8 @@ function fallbackBitmap(request: ImageRequest): Promise<ImageBitmap> {
           ? cropWithPaddingPixels(pixels, request.rect, request.padding)
           : request.type === "photoCleanup"
           ? photoCleanupPixels(pixels, request.denoise, request.sharpen)
+          : request.type === "enhance"
+            ? enhanceClarityPixels(pixels, { denoise: request.denoise, sharpen: request.sharpen, clarity: request.clarity })
           : upscalePixels(pixels, request.width, request.height, request.denoise, request.sharpen);
     if (!isValidDocumentSize(result)) throw new Error("Invalid image dimensions.");
     const output = createLayerCanvas(result.width, result.height);
@@ -915,7 +939,9 @@ async function flatten(): Promise<ImageBitmap | null> {
   // old layer bitmaps with new dimensions (or vice versa). Opacity/visibility
   // are payload data, so snapshot them with the dimensions, before any await.
   const sourceLayers = layers.slice();
-  const payloads = sourceLayers.map((layer) => ({ opacity: layer.opacity, visible: layer.visible }));
+  const payloads = sourceLayers.map((layer) => ({
+    opacity: layer.opacity, visible: layer.visible, blendMode: layer.blendMode,
+  }));
   const documentWidth = width;
   const documentHeight = height;
   const bitmaps: ImageBitmap[] = [];
@@ -924,7 +950,7 @@ async function flatten(): Promise<ImageBitmap | null> {
     return await requestBitmap({
       type: "flatten",
       layers: bitmaps.map((bitmap, index) => ({
-        bitmap, opacity: payloads[index].opacity, visible: payloads[index].visible,
+        bitmap, opacity: payloads[index].opacity, visible: payloads[index].visible, blendMode: payloads[index].blendMode,
       })),
       width: documentWidth,
       height: documentHeight,
@@ -983,7 +1009,7 @@ function resetDocument(path: string | null, bitmap: ImageBitmap, message: string
   height = bitmap.height;
   const canvas = createLayerCanvas(width, height);
   context2d(canvas).drawImage(bitmap, 0, 0);
-  layers = [{ id: String(nextLayerId++), name: "Background", visible: true, opacity: 1, canvas }];
+  layers = [{ id: String(nextLayerId++), name: "Background", visible: true, opacity: 1, blendMode: "source-over", canvas }];
   activeIndex = 0;
   sourcePath = path;
   svgSource = sourceText;
@@ -1376,6 +1402,108 @@ function commitShape(): void {
   clearPreview();
 }
 
+function traceGradient(ctx: CanvasRenderingContext2D, from: Point, to: Point): void {
+  const gradient = ctx.createLinearGradient(from.x, from.y, to.x, to.y);
+  gradient.addColorStop(0, strokeStyleColor());
+  gradient.addColorStop(1, normalizeColor(fillColor, strokeStyleColor()));
+  ctx.save();
+  ctx.globalAlpha = brushOpacity / 100;
+  ctx.fillStyle = gradient;
+  ctx.fillRect(
+    Math.min(from.x, to.x),
+    Math.min(from.y, to.y),
+    Math.abs(to.x - from.x),
+    Math.abs(to.y - from.y),
+  );
+  ctx.restore();
+}
+
+function drawGradientPreview(): void {
+  clearPreview();
+  if (!dragStart || !dragCurrent) return;
+  const ctx = preview().getContext("2d");
+  if (ctx) traceGradient(ctx, dragStart, dragCurrent);
+}
+
+function commitGradient(): void {
+  const layer = activeLayer();
+  if (!layer || !dragStart || !dragCurrent) return;
+  const ctx = layer.canvas.getContext("2d");
+  if (!ctx) return;
+  traceGradient(ctx, dragStart, dragCurrent);
+  clearPreview();
+}
+
+function fillBucket(point: Point): void {
+  const layer = activeLayer();
+  if (!layer) return;
+  const ctx = layer.canvas.getContext("2d");
+  if (!ctx) return;
+  const toleranceRaw = Number(input("canvas-fill-tolerance").value);
+  const tolerance = Number.isFinite(toleranceRaw) ? Math.max(0, Math.min(255, toleranceRaw)) : 32;
+  const rgb = hexToRgb(normalizeColor(fillColor, strokeStyleColor()));
+  const filled = floodFillPixels(
+    { width, height, data: ctx.getImageData(0, 0, width, height).data },
+    point.x,
+    point.y,
+    { r: rgb.r, g: rgb.g, b: rgb.b, a: Math.round((brushOpacity / 100) * 255) },
+    tolerance,
+  );
+  ctx.putImageData(new ImageData(filled.data, filled.width, filled.height), 0, 0);
+  invalidateDocument();
+  pushHistory("Paint bucket");
+  composite();
+}
+
+let histogramTimer = 0;
+let lastHistogramAt = 0;
+
+function scheduleHistogram(): void {
+  const now = Date.now();
+  if (now - lastHistogramAt < 300) return;
+  window.clearTimeout(histogramTimer);
+  histogramTimer = window.setTimeout(() => {
+    lastHistogramAt = Date.now();
+    renderHistogram();
+  }, 120);
+}
+
+function renderHistogram(): void {
+  const canvas = $("canvas-histogram") as HTMLCanvasElement | null;
+  if (!canvas || !canvas.clientWidth || !layers.length) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const sample = document.createElement("canvas");
+  const sw = 160;
+  const sh = 96;
+  sample.width = sw;
+  sample.height = sh;
+  const sampleCtx = sample.getContext("2d");
+  if (!sampleCtx) return;
+  sampleCtx.drawImage(surface(), 0, 0, sw, sh);
+  const hist = computeHistogram(
+    { width: sw, height: sh, data: sampleCtx.getImageData(0, 0, sw, sh).data },
+    64,
+  );
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  const max = Math.max(1, ...hist.red, ...hist.green, ...hist.blue);
+  const barWidth = w / hist.bins;
+  const channels = [
+    ["rgba(248, 113, 113, 0.55)", hist.red],
+    ["rgba(74, 222, 128, 0.55)", hist.green],
+    ["rgba(96, 165, 250, 0.55)", hist.blue],
+  ] as const;
+  for (const [color, values] of channels) {
+    ctx.fillStyle = color;
+    values.forEach((value, index) => {
+      const barHeight = Math.max(1, (value / max) * (h - 4));
+      ctx.fillRect(index * barWidth, h - barHeight, Math.max(1, barWidth - 0.5), barHeight);
+    });
+  }
+}
+
 function currentGrading(): Grading {
   const read = (id: string) => Number(input(id).value);
   return normalizeGrading({
@@ -1472,8 +1600,10 @@ async function renderAdjustmentPreview(grading: Grading): Promise<void> {
           return;
         }
         compositeCtx.globalAlpha = Math.max(0, Math.min(1, layer.opacity));
+        compositeCtx.globalCompositeOperation = layer.blendMode;
         compositeCtx.drawImage(graded, 0, 0);
         compositeCtx.globalAlpha = 1;
+        compositeCtx.globalCompositeOperation = "source-over";
         graded.close();
       }
       result = await createImageBitmap(composite);
@@ -1620,6 +1750,11 @@ function onPointerDown(event: PointerEvent): void {
     sampleColor(point);
     return;
   }
+  if (tool === "bucket") {
+    clearAdjustmentPreview();
+    fillBucket(point);
+    return;
+  }
   if (tool === "text") {
     clearAdjustmentPreview();
     commitText();
@@ -1658,6 +1793,7 @@ function onPointerMove(event: PointerEvent): void {
   if (!dragStart) return;
   dragCurrent = canvasPoint(event);
   if (dragTool === "select" || dragTool === "crop") updateSelectionRect();
+  else if (dragTool === "gradient") drawGradientPreview();
   else if (dragTool && SHAPE_TOOLS.includes(dragTool)) drawShapePreview();
   else if (tool === "measure" && measurement) {
     measurement.to = dragCurrent;
@@ -1687,6 +1823,11 @@ function onPointerUp(event: PointerEvent): void {
     if (selection && selection.width > 1 && selection.height > 1) {
       status("Crop region ready. Drag handles or press Enter to apply.");
     }
+  } else if (finishedTool === "gradient") {
+    commitGradient();
+    invalidateDocument();
+    pushHistory("Gradient fill");
+    composite();
   } else if (finishedTool && SHAPE_TOOLS.includes(finishedTool)) {
     commitShape();
     invalidateDocument();
@@ -1771,7 +1912,7 @@ function redo(): void {
 
 function addLayer(): void {
   layers.push({
-    id: String(nextLayerId++), name: nextLayerName(layers), visible: true, opacity: 1,
+    id: String(nextLayerId++), name: nextLayerName(layers), visible: true, opacity: 1, blendMode: "source-over" as BlendMode,
     canvas: createLayerCanvas(width, height),
   });
   activeIndex = layers.length - 1;
@@ -2333,6 +2474,10 @@ function initialize(): void {
   $("canvas-cleanup-photo").addEventListener("click", () => runOptimization("Photo cleanup", (bitmap) => ({
     type: "photoCleanup", bitmap, denoise: denoiseStrength, sharpen: sharpenStrength,
   })));
+  $("canvas-enhance").addEventListener("click", () => runOptimization("Enhance clarity", (bitmap) => ({
+    type: "enhance", bitmap, denoise: denoiseStrength, sharpen: sharpenStrength,
+    clarity: Number(input("canvas-clarity").value) || 0,
+  })));
   $("canvas-apply-upscale").addEventListener("click", () => {
     const target = upscaleTarget();
     if (!isValidDocumentSize(target)) {
@@ -2484,6 +2629,7 @@ function initialize(): void {
         KeyV: "select", KeyC: "crop", KeyH: "pan", KeyZ: "zoom", KeyB: "brush", KeyX: "eraser",
         KeyL: "line", KeyR: "rect", KeyO: "ellipse", KeyA: "arrow", KeyN: "triangle", KeyT: "text",
         KeyS: "star", KeyP: "polygon", KeyK: "callout", KeyY: "highlight", KeyM: "measure", KeyI: "eyedropper",
+        KeyF: "bucket", KeyG: "gradient",
       };
       let handled = true;
       if (toolByCode[event.code]) setTool(toolByCode[event.code]);

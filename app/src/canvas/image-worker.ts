@@ -2,10 +2,10 @@
 // thread; bitmaps and encoded bytes are transferred, never copied through JSON.
 // All pixel math comes from image-pixels.ts so the fallback cannot drift.
 
-import { fitWithin, MAX_DOCUMENT_PIXELS } from "./image-core";
+import { fitWithin, MAX_DOCUMENT_PIXELS, normalizeBlendMode } from "./image-core";
 import {
   applyFilter, applyGrading, BLUR_CSS, boxBlurPixels, cleanupLogoPixels, cropWithPaddingPixels,
-  extractPalette, photoCleanupPixels, trimPixels, upscalePixels,
+  enhanceClarityPixels, extractPalette, photoCleanupPixels, trimPixels, upscalePixels,
 } from "./image-pixels";
 import type { ImageRequest, WorkerRequest } from "./image-requests";
 
@@ -233,6 +233,20 @@ function process(request: ImageRequest): ProcessResult {
         ctx.putImageData(new ImageData(result.data, result.width, result.height), 0, 0);
         return { bitmap: canvas.transferToImageBitmap() };
       });
+    case "enhance":
+      return withBitmap(request.bitmap, (bitmap) => {
+        validateBitmap(bitmap);
+        const canvas = canvasFor(bitmap.width, bitmap.height);
+        const ctx = context(canvas);
+        ctx.drawImage(bitmap, 0, 0);
+        const result = enhanceClarityPixels(pixels(ctx, canvas.width, canvas.height), {
+          denoise: request.denoise,
+          sharpen: request.sharpen,
+          clarity: request.clarity,
+        });
+        ctx.putImageData(new ImageData(result.data, result.width, result.height), 0, 0);
+        return { bitmap: canvas.transferToImageBitmap() };
+      });
     case "upscale":
       return withBitmap(request.bitmap, (bitmap) => {
         validateBitmap(bitmap);
@@ -255,9 +269,11 @@ function process(request: ImageRequest): ProcessResult {
         for (const layer of request.layers) {
           if (!layer.visible || layer.opacity <= 0) continue;
           ctx.globalAlpha = Math.max(0, Math.min(1, layer.opacity));
+          ctx.globalCompositeOperation = normalizeBlendMode(layer.blendMode);
           ctx.drawImage(layer.bitmap, 0, 0, request.width, request.height);
         }
         ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = "source-over";
         return { bitmap: canvas.transferToImageBitmap() };
       } finally {
         for (const layer of request.layers) layer.bitmap.close();
