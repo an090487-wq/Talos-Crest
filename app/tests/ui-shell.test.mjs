@@ -549,7 +549,7 @@ test("chrome stays single-row and uncluttered at small widths", () => {
   assert.doesNotMatch(html, /id="btn-fun"/);
   assert.doesNotMatch(main, /funMode/);
   assert.match(html, /footer \{\s*flex-wrap: nowrap;\s*overflow-x: auto;/);
-  assert.match(html, /#arch-open-project \{ flex: 0 0 auto; white-space: nowrap; \}/);
+  assert.match(html, /#arch-open-project \{ flex: 0 0 auto; white-space: nowrap;/);
   assert.match(css, /@media \(max-width: 1000px\) \{\s*#meter-label \{\s*display: none;/);
   assert.match(css, /\.welcome-inner \{[^}]*width: min\(540px, calc\(100% - 32px\)\);/);
 });

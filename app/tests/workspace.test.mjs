@@ -111,7 +111,7 @@ test("shell exposes Open Folder, Open Recent, and workspace status", () => {
   assert.match(main, /subscribeWorkspace\(renderWorkspaceStatus\)/);
   assert.match(main, /chronicle:\/\/progress/);
   assert.match(html, /id="workspace-status"/);
-  assert.match(html, /id="arch-open-project"[^>]*>Open Folder</);
+  assert.match(html, /id="arch-open-project"[^>]*>.*arch-open-label">Open Folder</);
 });
 
 test("Chronicle uses the shared workspace policy instead of a private parser", () => {

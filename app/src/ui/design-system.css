@@ -474,7 +474,8 @@ input:focus-visible,
 }
 
 .welcome-actions button {
-  flex: 0 0 auto;
+  flex: 1 1 120px;
+  max-width: 180px;
   white-space: nowrap;
 }
 
@@ -1075,21 +1076,37 @@ dialog#command-palette.tc-command-dialog {
 }
 
 @media (max-width: 900px) {
+  /* Two rows max, even docked at half width: title/search share row one
+     and the search field shrinks instead of wrapping to its own row. */
   .tc-app-header {
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, auto) minmax(140px, 1fr) auto;
     grid-template-areas:
-      "title windows"
-      "search search"
-      "actions actions";
+      "title search windows"
+      "actions actions actions";
   }
   .tc-command-trigger {
     justify-self: center;
-    width: min(100%, 560px);
-    min-width: 280px;
+    width: 100%;
+    min-width: 0;
     max-width: 560px;
+  }
+  .tc-command-trigger kbd {
+    display: none;
   }
   #window-controls {
     justify-self: end;
+  }
+}
+
+@media (max-width: 700px) {
+  #breadcrumbs {
+    display: none;
+  }
+  .brand-name {
+    display: none;
+  }
+  .arch-open-label {
+    display: none;
   }
 }
 
