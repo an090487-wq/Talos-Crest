@@ -817,6 +817,14 @@ paletteCommands.push(
     description: "Launch the current Python file under the debugger (breakpoints on the gutter, F9)",
     run: () => void guard(startPythonDebug),
   },
+  {
+    id: "ext.validate",
+    label: "Validate Extension Manifest",
+    category: "Tools",
+    keys: "",
+    description: "Check the current file against the extension manifest rules",
+    run: () => void guard(validateExtensionManifest),
+  },
 );
 
 initCommandPalette(paletteCommands, (error) => say(`Command failed: ${String(error)}`));
@@ -4465,6 +4473,18 @@ async function debugStep(action: "continue" | "next" | "stepIn" | "stepOut" | "s
   else if (action === "next") await mod.stepOverDebug();
   else if (action === "stepIn") await mod.stepInDebug();
   else await mod.stepOutDebug();
+}
+
+async function validateExtensionManifest(): Promise<void> {
+  try {
+    const result = await invoke<{ id: string; kind: string; version: string; requiredPermissions: string[] }>(
+      "ext_validate_manifest",
+      { text: view.state.doc.toString() },
+    );
+    say(`Extension OK: ${result.id} (${result.kind} v${result.version})${result.requiredPermissions.length ? ` — needs permission: ${result.requiredPermissions.join(", ")}` : ""}`);
+  } catch (error) {
+    say(`Extension invalid: ${String(error)}`);
+  }
 }
 
 async function startPythonDebug(): Promise<void> {

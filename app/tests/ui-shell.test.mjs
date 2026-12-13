@@ -12,6 +12,7 @@ const architecture = readFileSync(resolve(appDir, "src/architecture.ts"), "utf8"
 const sourceControl = readFileSync(resolve(appDir, "src/source-control.ts"), "utf8");
 const terminal = readFileSync(resolve(appDir, "src/terminal.ts"), "utf8");
 const lsp = readFileSync(resolve(appDir, "src/lsp.ts"), "utf8");
+const extensionsSrc = readFileSync(resolve(appDir, "src/extensions.ts"), "utf8");
 const tauriConfig = readFileSync(resolve(appDir, "src-tauri/tauri.conf.json"), "utf8");
 const capabilities = readFileSync(resolve(appDir, "src-tauri/capabilities/default.json"), "utf8");
 const canvas = readFileSync(resolve(appDir, "src/canvas/canvas-ui.ts"), "utf8");
@@ -542,6 +543,21 @@ test("window opens smoothly: hidden until first paint, then faded in", () => {
   assert.match(html, /@keyframes talos-window-in/);
   assert.match(html, /animation: talos-window-in \.28s ease-out/);
   assert.match(html, /@keyframes talos-dialog-in/);
+});
+
+test("creators can scaffold, validate, and install their own extensions", () => {
+  assert.match(html, /id="market-install-file"/);
+  assert.match(html, /id="market-install-url"/);
+  assert.match(html, /id="market-create"/);
+  assert.match(html, /id="extension-create-dialog"/);
+  assert.match(html, /data-create-kind="snippets"/);
+  assert.match(html, /data-create-kind="language"/);
+  assert.match(extensionsSrc, /async function installManifestText\(text: string\): Promise<void>/);
+  assert.match(extensionsSrc, /async function approveManifestPermissions\(parsed: Manifest\): Promise<string\[\] \| null>/);
+  assert.match(extensionsSrc, /const EXTENSION_TEMPLATES: Record<string, Record<string, unknown>>/);
+  assert.match(extensionsSrc, /crypto\.subtle\.digest\("SHA-256"/);
+  assert.match(main, /label: "Validate Extension Manifest"/);
+  assert.match(main, /invoke<\{ id: string; kind: string; version: string; requiredPermissions: string\[\] \}>\(\s*"ext_validate_manifest"/);
 });
 
 test("Ctrl+T searches symbols across the whole workspace via LSP", () => {

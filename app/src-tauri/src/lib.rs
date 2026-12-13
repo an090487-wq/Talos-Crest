@@ -4048,6 +4048,30 @@ fn ext_list() -> Result<Vec<serde_json::Value>, String> {
     Ok(out)
 }
 
+/// Validates a manifest without installing it (authoring feedback loop).
+#[tauri::command]
+fn ext_validate_manifest(text: String) -> Result<serde_json::Value, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("invalid extension file: {e}"))?;
+    let id = value
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("extension has no id")?
+        .to_string();
+    let version = value
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("extension has no semantic version")?
+        .to_string();
+    let (kind, required_permissions) = validate_extension_manifest(&value, &id, &version)?;
+    Ok(serde_json::json!({
+        "id": id,
+        "kind": kind,
+        "version": version,
+        "requiredPermissions": required_permissions,
+    }))
+}
+
 /// Installs an extension file. The SHA-256 must match, or nothing is written.
 #[tauri::command]
 fn ext_install(
@@ -6866,6 +6890,22 @@ mod tests {
     }
 
     #[test]
+    fn ext_validate_manifest_accepts_and_rejects() {
+        let ok = ext_validate_manifest(
+            r#"{"id":"my-snippets","name":"Mine","kind":"snippets","version":"0.1.0","snippets":[{"prefix":"hi","body":"hello"}]}"#
+                .into(),
+        )
+        .expect("valid manifest");
+        assert_eq!(ok.get("kind").and_then(|v| v.as_str()), Some("snippets"));
+        assert!(ext_validate_manifest(
+            r#"{"id":"Bad ID","name":"X","kind":"snippets","version":"0.1.0","snippets":[{"prefix":"hi","body":"hello"}]}"#
+                .into()
+        )
+        .is_err());
+        assert!(ext_validate_manifest("not json".into()).is_err());
+    }
+
+    #[test]
     fn command_on_path_only_allows_known_ai_clis() {
         assert!(!command_on_path(String::new()));
         assert!(!command_on_path("definitely-not-an-allowed-tool-xyz".into()));
@@ -7226,6 +7266,7 @@ pub fn run() {
             chronicle::chronicle_observe,
             default_registry,
             ext_list,
+            ext_validate_manifest,
             ext_install,
             ext_set_enabled,
             ext_rollback,

@@ -1,8 +1,9 @@
 // Extension manager + marketplace + API market (no accounts, no servers needed).
 // A "registry" is just a JSON index file: a local path or a public URL.
 import { invoke } from "@tauri-apps/api/core";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask, open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { readTextFile } from "@tauri-apps/plugin-fs";
+import { askText, openModalDialog } from "./ui/dialogs";
 import type { ThemeDef } from "./theme";
 
 export interface ActiveIconPack {
@@ -528,6 +529,166 @@ export async function clearExtensionThemePreference() {
   await saveSettings();
 }
 
+/**
+ * Derives required permissions from the manifest itself (never from a
+ * registry index) and asks once when execution is involved. Returns the
+ * approved list, or null when the user declines.
+ */
+async function approveManifestPermissions(parsed: Manifest): Promise<string[] | null> {
+  const requiredPermissions = new Set([
+    ...stringArray(parsed.permissions),
+    ...(parsed.kind === "language" && isRecord(parsed.language) && typeof parsed.language.run === "string" && parsed.language.run
+      ? ["process.execution"]
+      : []),
+  ]);
+  const unsupported = [...requiredPermissions].filter((permission) => permission !== "process.execution");
+  if (unsupported.length) {
+    throw new Error("Talos cannot grant unsupported permissions: " + unsupported.join(", "));
+  }
+  const approvedPermissions: string[] = [];
+  if (requiredPermissions.has("process.execution")) {
+    const ok = await ask(
+      "This extension declares a language command that Talos can execute only after you choose Run. It will not execute during installation or activation.\n\n" +
+        (isRecord(parsed.language) && typeof parsed.language.run === "string" && parsed.language.run
+          ? parsed.language.run
+          : "(command not provided)") +
+        "\n\nGrant the process.execution permission?",
+      { title: "Approve extension permission", kind: "warning" }
+    );
+    if (!ok) return null;
+    approvedPermissions.push("process.execution");
+  }
+  return approvedPermissions;
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** Installs a manifest supplied directly by the user (file or URL). */
+async function installManifestText(text: string): Promise<void> {
+  if (text.length > 1_000_000) throw new Error("Extension file is too large (max 1 MB).");
+  const parsedValue: unknown = JSON.parse(text);
+  if (!isRecord(parsedValue)) throw new Error("Extension file is not a JSON object.");
+  const parsed = parsedValue as unknown as Manifest;
+  if (
+    typeof parsed.id !== "string" ||
+    typeof parsed.name !== "string" ||
+    typeof parsed.kind !== "string" ||
+    typeof parsed.version !== "string" ||
+    !validVersion(parsed.version)
+  ) {
+    throw new Error("Manifest needs string id, name, kind, and a semantic version.");
+  }
+  const dependencies = stringArray(parsed.dependencies);
+  const missingDependencies = dependencies.filter(
+    (dependency) => !installed.some((extension) => extension.id === dependency)
+  );
+  if (missingDependencies.length) {
+    throw new Error("Install required dependencies first: " + missingDependencies.join(", "));
+  }
+  const approvedPermissions = await approveManifestPermissions(parsed);
+  if (!approvedPermissions) return;
+  await invoke("ext_install", {
+    text,
+    sha256: await sha256Hex(text),
+    expectedId: parsed.id,
+    expectedVersion: parsed.version,
+    expectedKind: parsed.kind,
+    approvedPermissions,
+    dependencies,
+  });
+  await refreshInstalled();
+  selectedDetails = null;
+  if (parsed.kind === "icon-pack" && !settings.iconPack) await applyIconPackById(parsed.id);
+  else render();
+}
+
+async function installFromFile(): Promise<void> {
+  const picked = await openFileDialog({
+    multiple: false,
+    filters: [{ name: "Talos extension", extensions: ["json"] }],
+  });
+  if (typeof picked !== "string") return;
+  await installManifestText(await readTextFile(picked));
+}
+
+async function installFromUrl(): Promise<void> {
+  const urlText = await askText("Import extension from URL", {
+    label: "Manifest URL",
+    placeholder: "https://example.com/my-extension.talosext.json",
+    confirmLabel: "Install",
+    required: true,
+  });
+  if (!urlText) return;
+  let url: URL;
+  try {
+    url = new URL(urlText.trim());
+  } catch {
+    throw new Error("That is not a valid URL.");
+  }
+  const isLocal = url.hostname === "127.0.0.1" || url.hostname === "localhost";
+  if (url.protocol !== "https:" && !(isLocal && url.protocol === "http:")) {
+    throw new Error("Extension imports must use https (http only allowed on localhost).");
+  }
+  const response = await fetch(url.toString());
+  if (!response.ok) throw new Error(`Download failed (HTTP ${response.status}).`);
+  await installManifestText(await response.text());
+}
+
+const EXTENSION_TEMPLATES: Record<string, Record<string, unknown>> = {
+  snippets: {
+    id: "my-snippets", name: "My Snippets", kind: "snippets", version: "0.1.0",
+    author: "Your Name", publisher: "Your Name",
+    description: "TODO: describe your snippet pack.", license: "MIT", free: true,
+    snippets: [{
+      prefix: "hello", label: "Hello", description: "Say hello",
+      body: "print('hello')", languages: ["python"],
+    }],
+  },
+  language: {
+    id: "my-language", name: "My Language", kind: "language", version: "0.1.0",
+    author: "Your Name", publisher: "Your Name",
+    description: "TODO: describe your language. Needs the interpreter installed on the machine.",
+    license: "MIT", free: true, permissions: ["process.execution"],
+    language: {
+      id: "mylang", name: "My Language", extensions: [".mylang"],
+      run: "mylang {file}", build: null, paths: [],
+    },
+  },
+  theme: {
+    id: "my-theme", name: "My Theme", kind: "theme", version: "0.1.0",
+    author: "Your Name", publisher: "Your Name",
+    description: "TODO: describe your theme.", license: "MIT", free: true,
+    theme: {
+      dark: true,
+      ui: { "--bg": "#10151c", "--panel": "#171e28", "--line": "#2a3444", "--text": "#e8eef4", "--muted": "#93a1b3", "--bronze": "#42c7b5" },
+      editor: { background: "#10151c", foreground: "#e8eef4", selection: "#24314a", cursor: "#42c7b5", gutterBackground: "#10151c", gutterForeground: "#62728a", activeLine: "#171e28" },
+      syntax: { keyword: "#ff79c6", string: "#f1fa8c", comment: "#6272a4", function: "#50fa7b", variable: "#f8f8f2", type: "#8be9fd", number: "#bd93f9", operator: "#f8f8f2", property: "#8be9fd", tag: "#ff79c6", attribute: "#f1fa8c" },
+    },
+  },
+  "icon-pack": {
+    id: "my-icon-pack", name: "My Icon Pack", kind: "icon-pack", version: "0.1.0",
+    author: "Your Name", publisher: "Your Name",
+    description: "TODO: describe your icon pack.", license: "MIT", free: true,
+    iconPack: { default: "file", mappings: { py: "python", md: "markdown", json: "json" } },
+  },
+  template: {
+    id: "my-template", name: "My Template", kind: "template", version: "0.1.0",
+    author: "Your Name", publisher: "Your Name",
+    description: "TODO: describe your starter template.", license: "MIT", free: true,
+    templates: [{ label: "Example file", filename: "EXAMPLE.md", content: "# Hello\n\nReplace this with your starter content.\n" }],
+  },
+};
+
+async function createExtension(kind: string): Promise<void> {
+  const template = EXTENSION_TEMPLATES[kind];
+  if (!template) return;
+  closeMarket();
+  await hooks.newFromTemplate(`${kind}-extension.talosext.json`, `${JSON.stringify(template, null, 2)}\n`);
+}
+
 async function installExt(e: IndexEntry) {
   const base = settings.registry ?? "";
   const src = resolveRel(base, e.url);
@@ -570,32 +731,8 @@ async function installExt(e: IndexEntry) {
   if (missingDependencies.length) {
     throw new Error("Install required dependencies first: " + missingDependencies.join(", "));
   }
-  // Rust derives requirements from the manifest only; the prompt must match
-  // exactly, so index-declared permissions cannot create phantom approvals.
-  const requiredPermissions = new Set([
-    ...stringArray(parsed.permissions),
-    ...(parsed.kind === "language" && isRecord(parsed.language) && typeof parsed.language.run === "string" && parsed.language.run
-      ? ["process.execution"]
-      : []),
-  ]);
-  const supportedPermissions = new Set(["process.execution"]);
-  const unsupported = [...requiredPermissions].filter((permission) => !supportedPermissions.has(permission));
-  if (unsupported.length) {
-    throw new Error("Talos cannot grant unsupported permissions: " + unsupported.join(", "));
-  }
-  const approvedPermissions: string[] = [];
-  if (requiredPermissions.has("process.execution")) {
-    const ok = await ask(
-      "This extension declares a language command that Talos can execute only after you choose Run. It will not execute during installation or activation.\n\n" +
-        (isRecord(parsed.language) && typeof parsed.language.run === "string" && parsed.language.run
-          ? parsed.language.run
-          : "(command not provided)") +
-        "\n\nGrant the process.execution permission?",
-      { title: "Approve extension permission", kind: "warning" }
-    );
-    if (!ok) return;
-    approvedPermissions.push("process.execution");
-  }
+  const approvedPermissions = await approveManifestPermissions(parsed);
+  if (!approvedPermissions) return;
   await invoke("ext_install", {
     text,
     sha256: e.sha256,
@@ -1204,6 +1341,18 @@ export async function initExtensions(h: Hooks) {
         render();
       })
   );
+  $("market-install-file").addEventListener("click", () => void run(installFromFile));
+  $("market-install-url").addEventListener("click", () => void run(installFromUrl));
+  $("market-create").addEventListener("click", () => openModalDialog("extension-create-dialog"));
+  $("extension-create-close").addEventListener("click", () =>
+    ($("extension-create-dialog") as HTMLDialogElement).close(),
+  );
+  for (const button of document.querySelectorAll<HTMLElement>("[data-create-kind]")) {
+    button.addEventListener("click", () => {
+      const kind = button.dataset.createKind;
+      if (kind) void run(() => createExtension(kind));
+    });
+  }
 
   initialization = (async () => {
     try {

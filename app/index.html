@@ -1599,6 +1599,26 @@
       <div id="code-actions-status" class="workspace-dialog-status" role="status">No actions.</div>
       <div id="code-actions-results" class="workspace-results" role="listbox" aria-label="Code actions"></div>
     </dialog>
+    <dialog id="extension-create-dialog" class="workspace-dialog" aria-label="Create extension">
+      <header>
+        <strong>Create an extension</strong>
+        <span class="spacer"></span>
+        <button id="extension-create-close" class="mini" aria-label="Close create extension">×</button>
+      </header>
+      <div class="workspace-dialog-status">
+        Pick a kind — Talos opens a starter manifest in the editor. Edit it, run
+        “Validate Extension Manifest” from the palette, save the file, then use
+        Install from file… in the market. Share the file (or a URL to it) and
+        anyone can install it the same way.
+      </div>
+      <div class="workspace-results">
+        <button type="button" class="workspace-result" data-create-kind="snippets">Snippets — reusable code blocks</button>
+        <button type="button" class="workspace-result" data-create-kind="language">Language — run/build/LSP for a new language</button>
+        <button type="button" class="workspace-result" data-create-kind="theme">Theme — UI and syntax colors</button>
+        <button type="button" class="workspace-result" data-create-kind="icon-pack">Icon pack — file-type icons</button>
+        <button type="button" class="workspace-result" data-create-kind="template">Template — starter files</button>
+      </div>
+    </dialog>
     <dialog id="sentinel-dialog" class="workspace-dialog" aria-label="Talos Sentinel">
       <header>
         <strong>Talos Sentinel</strong>
@@ -2169,6 +2189,9 @@
         <div id="market-head">
           <strong>Talos Extension Market</strong>
           <input id="market-search" placeholder="Search extensions, features, publishers..." aria-label="Search extensions" />
+          <button id="market-install-file" class="mini" title="Install an extension from a .talosext.json file on this machine">Install from file…</button>
+          <button id="market-install-url" class="mini" title="Import an extension manifest from an https URL">Import from URL…</button>
+          <button id="market-create" class="mini" title="Start a new extension from a template">Create…</button>
           <button id="market-close" class="mini">&times;</button>
         </div>
         <div id="market-tabs">
