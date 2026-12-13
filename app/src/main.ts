@@ -191,6 +191,8 @@ let activeTab: EditorTab | null = null;
 let nextTabId = 1;
 let tabSessionTimer = 0;
 let view: EditorView;
+let splitView: EditorView | null = null;
+let splitTab: EditorTab | null = null;
 let funMode = getWindowValue("talos.fun-mode") === "true";
 let lastReading: Reading | null = null;
 let android = false;
@@ -441,6 +443,12 @@ function documentIsDirty(doc: Text): boolean {
   if (savedDoc === null) return true;
   if (doc.length !== savedDoc.length) return true;
   return !savedDoc.eq(doc);
+}
+
+function tabIsDirty(tab: EditorTab, doc: Text): boolean {
+  if (tab.savedDoc === null) return true;
+  if (doc.length !== tab.savedDoc.length) return true;
+  return !tab.savedDoc.eq(doc);
 }
 
 // Talos Calc is loaded on demand. Nothing from its parser or UI is evaluated
@@ -749,6 +757,14 @@ paletteCommands.push(
     description: "OpenCode's web interface in a right-hand pane at this project",
     run: () => void guard(() => toggleOpenCodePane(true)),
   },
+  {
+    id: "view.split-editor",
+    label: "Split Editor Right",
+    category: "View",
+    keys: "",
+    description: "Open a second editor pane beside the first (another tab, switchable from its dropdown)",
+    run: () => void guard(() => toggleSplitEditor()),
+  },
 );
 
 initCommandPalette(paletteCommands, (error) => say(`Command failed: ${String(error)}`));
@@ -1026,16 +1042,12 @@ async function restoreEditorSession(): Promise<boolean> {
     }
   };
 
-  const restored: EditorTab[] = [];
-  for (const saved of session.documents) {
-    const tab = await restore(saved);
-    if (tab) restored.push(tab);
-  }
-  const restoredClosed: EditorTab[] = [];
-  for (const saved of session.closedTabs ?? []) {
-    const tab = await restore(saved);
-    if (tab) restoredClosed.push(tab);
-  }
+  // Restore tabs concurrently: each restore is an independent disk read,
+  // and sequential awaits made cold start linear in the tab count.
+  const restored = (await Promise.all(session.documents.map((saved) => restore(saved))))
+    .filter((tab): tab is EditorTab => tab !== null);
+  const restoredClosed = (await Promise.all((session.closedTabs ?? []).map((saved) => restore(saved))))
+    .filter((tab): tab is EditorTab => tab !== null);
   tabRegistry.replace(restored);
   recentlyClosedTabs.push(...restoredClosed);
   if (!restored.length) return false;
@@ -1162,6 +1174,9 @@ function runChangeVerification() {
   // edit (or its completion) re-schedules naturally via doc changes.
   if (activeRunId || sourceControlBusy) return;
   const docText = view.state.doc.toString();
+  // Hashing/comparing megabyte documents on every edit pause is exactly
+  // the kind of sudden hitch that makes typing feel sluggish.
+  if (docText.length > 1_000_000) return;
   const rows = snapshotDiagnosticRows();
   const baseline = tab.verifiedBaseline;
   if (!baseline) {
@@ -1823,6 +1838,152 @@ async function toggleOpenCodePane(force?: boolean): Promise<void> {
   }
 }
 
+/**
+ * Split editor: a second CodeMirror view beside the primary one, showing
+ * a different tab. It deliberately runs a reduced extension set (no LSP,
+ * lint, or primary chrome plumbing) and syncs only its own tab's state
+ * and dirty flag; everything else (save, run, diagnostics) stays with
+ * the primary view. If the user activates the split tab in the primary
+ * view, the two sides swap tabs instead of mirroring one state.
+ */
+function createSplitState(tab: EditorTab): EditorState {
+  return EditorState.create({
+    doc: tab.state.doc,
+    selection: tab.state.selection,
+    extensions: [
+      editorSetup,
+      themeCompartment.of(themeCompartment.get(tab.state) ?? oneDark),
+      wrapCompartment.of(wordWrap ? EditorView.lineWrapping : []),
+      langCompartment.of(langCompartment.get(tab.state) ?? []),
+      EditorView.updateListener.of((u) => {
+        if (!splitTab) return;
+        splitTab.state = u.state;
+        if (u.docChanged) {
+          const nextDirty = tabIsDirty(splitTab, u.state.doc);
+          if (nextDirty !== splitTab.dirty) {
+            splitTab.dirty = nextDirty;
+            syncActiveTabDirty();
+            renderDocumentTabs();
+          }
+          scheduleEditorSessionSave();
+        }
+      }),
+    ],
+  });
+}
+
+function syncSplitTabOptions(): void {
+  const host = $("editor-secondary");
+  if (host.classList.contains("hidden")) return;
+  // Repair a stale split tab (closed underneath us) before rendering.
+  if (splitTab && !editorTabs.includes(splitTab)) {
+    splitTab = editorTabs.find((tab) => tab !== activeTab) ?? null;
+    if (!splitTab) {
+      closeSplitEditor();
+      return;
+    }
+    splitView?.setState(createSplitState(splitTab));
+  }
+  const select = $("editor-secondary-tab") as HTMLSelectElement;
+  const current = splitTab ? String(splitTab.id) : select.value;
+  select.textContent = "";
+  for (const tab of editorTabs) {
+    const option = document.createElement("option");
+    option.value = String(tab.id);
+    const name = fileNameFromPath(tab.path ?? tab.suggestedName ?? "Working file");
+    option.textContent = tab.dirty ? `${name} ●` : name;
+    select.appendChild(option);
+  }
+  if (current) select.value = current;
+}
+
+function closeSplitEditor(): void {
+  const host = $("editor-secondary");
+  if (splitView) {
+    if (splitTab) splitTab.state = splitView.state;
+    splitView.destroy();
+    splitView = null;
+  }
+  splitTab = null;
+  host.classList.add("hidden");
+  $("editor-splitter").classList.add("hidden");
+  if ($("main").dataset.activeSidePane === "editor-secondary") {
+    delete $("main").dataset.activeSidePane;
+  }
+  scheduleEditorMeasure();
+  view.focus();
+}
+
+async function toggleSplitEditor(force?: boolean): Promise<void> {
+  const host = $("editor-secondary");
+  const shouldOpen = force ?? host.classList.contains("hidden");
+  if (!shouldOpen) {
+    closeSplitEditor();
+    return;
+  }
+  if (!splitView) {
+    splitView = new EditorView({ parent: $("editor-secondary-body") });
+  }
+  let candidate = editorTabs.find((tab) => tab !== activeTab) ?? null;
+  if (!candidate) {
+    const previous = activeTab;
+    showNewUntitledTab();
+    candidate = previous && editorTabs.includes(previous) ? previous : editorTabs[0] ?? null;
+  }
+  if (!candidate) return;
+  splitTab = candidate;
+  host.classList.remove("hidden");
+  $("editor-splitter").classList.remove("hidden");
+  const stored = Number(getWindowValue("talos.split-size"));
+  if (Number.isFinite(stored) && stored > 0) host.style.flexBasis = `${stored}px`;
+  syncSplitTabOptions();
+  splitView.setState(createSplitState(candidate));
+  scheduleEditorMeasure();
+  requestAnimationFrame(() => {
+    splitView?.requestMeasure();
+    splitView?.focus();
+  });
+}
+
+function installSplitResizer(): void {
+  const handle = $("editor-splitter");
+  const host = $("editor-secondary");
+  const main = $("main");
+  let drag: { x: number; width: number } | null = null;
+  const applySize = (size: number, persist: boolean) => {
+    const bounds = main.getBoundingClientRect();
+    const min = 280;
+    const max = Math.max(min + 80, bounds.width - 360);
+    const next = Math.round(Math.max(min, Math.min(max, size)));
+    host.style.flexBasis = `${next}px`;
+    handle.setAttribute("aria-valuenow", String(next));
+    if (persist) setWindowValue("talos.split-size", String(next));
+    scheduleEditorMeasure();
+  };
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    drag = { x: event.clientX, width: host.getBoundingClientRect().width };
+    handle.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  });
+  handle.addEventListener("pointermove", (event) => {
+    if (drag) applySize(drag.width - (event.clientX - drag.x), true);
+  });
+  const endDrag = (event: PointerEvent) => {
+    if (!drag) return;
+    drag = null;
+    if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+  };
+  handle.addEventListener("pointerup", endDrag);
+  handle.addEventListener("pointercancel", endDrag);
+  handle.addEventListener("keydown", (event) => {
+    const delta = event.key === "ArrowLeft" ? 16 : event.key === "ArrowRight" ? -16 : 0;
+    if (!delta) return;
+    event.preventDefault();
+    applySize(host.getBoundingClientRect().width + delta, true);
+  });
+}
+
 function installResizeHandle(
   handle: HTMLElement,
   getTarget: () => HTMLElement | null,
@@ -2255,6 +2416,7 @@ function renderDocumentTabs() {
     });
     strip.appendChild(button);
   }
+  syncSplitTabOptions();
 }
 
 // Update just the active tab's dirty dot instead of rebuilding the whole
@@ -2327,12 +2489,19 @@ function activateEditorTab(tab: EditorTab | undefined) {
     view.focus();
     return;
   }
+  const previousActive = activeTab;
   if (activeTab) {
     activeTab.state = view.state;
     activeTab.scrollTop = view.scrollDOM.scrollTop;
     activeTab.scrollLeft = view.scrollDOM.scrollLeft;
   }
   activeTab = tab;
+  // Split view must never mirror the primary tab: swap sides instead.
+  if (splitView && splitTab === tab && previousActive && previousActive !== tab && editorTabs.includes(previousActive)) {
+    splitTab = previousActive;
+    splitView.setState(createSplitState(previousActive));
+    syncSplitTabOptions();
+  }
   currentPath = tab.path;
   breadcrumbPath = tab.path;
   suggestedName = tab.suggestedName ?? undefined;
@@ -4142,6 +4311,16 @@ document.addEventListener("talos:canvas-close", () => {
 });
 $("btn-outline").addEventListener("click", () => toggleOutline());
 $("outline-close").addEventListener("click", () => toggleOutline(false));
+$("editor-split-close").addEventListener("click", () => toggleSplitEditor(false));
+($("editor-secondary-tab") as HTMLSelectElement).addEventListener("change", (event) => {
+  const chosenId = Number((event.currentTarget as HTMLSelectElement).value);
+  const chosen = editorTabs.find((tab) => tab.id === chosenId);
+  if (!chosen || !splitView || chosen === splitTab) return;
+  const previous = splitTab;
+  splitTab = chosen;
+  splitView.setState(createSplitState(chosen));
+  if (chosen === activeTab && previous && previous !== chosen) activateEditorTab(previous);
+});
 $("outline-refresh").addEventListener("click", renderOutline);
 $("outline-search").addEventListener("input", scheduleOutlineFilter);
 $("goto-line-form").addEventListener("submit", (event) => {
@@ -4333,7 +4512,9 @@ async function runProjectCommand(kind: "build" | "test") {
 $("btn-project-build").addEventListener("click", () => void guard(() => runProjectCommand("build")));
 $("btn-project-test").addEventListener("click", () => void guard(() => runProjectCommand("test")));
 document.addEventListener("talos:workspace-change", () => void refreshProjectButtons());
-void refreshProjectButtons();
+// Deferred: probing the workspace root for build/test buttons is not on
+// the first-paint path.
+whenIdle(() => void refreshProjectButtons(), 1200);
 
 renderChangeImpact();
 $("btn-impact-clear").addEventListener("click", () => {
@@ -4488,6 +4669,7 @@ initArchitectureExplorer(openAny, (oldPath, newPath) => {
   };
 });
 installExplorerResizer();
+installSplitResizer();
 function updateWorkspaceLabel() {
   const workspace = getWindowValue("talos.workspace-root");
   const label = workspace?.replace(/[\\/]+$/, "").split(/[\\/]/).pop();

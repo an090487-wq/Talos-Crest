@@ -437,6 +437,15 @@ struct OpenCodeServer {
 static OPENCODE_SERVER: Mutex<Option<OpenCodeServer>> = Mutex::new(None);
 
 fn opencode_server_password() -> String {
+    // Prefer kernel randomness; fall back to time/pid mixing where
+    // /dev/urandom is unavailable (Windows).
+    let mut bytes = [0u8; 16];
+    if let Ok(mut file) = fs::File::open("/dev/urandom") {
+        use std::io::Read as _;
+        if file.read_exact(&mut bytes).is_ok() {
+            return bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        }
+    }
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -2519,6 +2528,14 @@ struct GitBlameLine {
 async fn format_document_text(extension: String, text: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let extension = extension.trim().trim_start_matches('.').to_ascii_lowercase();
+        // The extension becomes part of a temp file path; anything beyond
+        // a short alphanumeric suffix (e.g. "../x") is rejected outright.
+        if extension.is_empty()
+            || extension.len() > 10
+            || !extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        {
+            return Err(format!("invalid file extension '{extension}'"));
+        }
         let (program, build_args): (&str, Vec<String>) = match extension.as_str() {
             "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "json" | "css" | "html" | "md"
             | "yaml" | "yml" => ("prettier", vec!["--write".into()]),
@@ -3881,6 +3898,9 @@ async fn git_commit(root: String, message: String) -> Result<String, String> {
 
 #[tauri::command]
 fn force_quit() {
+    // process::exit bypasses the normal RunEvent::Exit path, so stop the
+    // embedded OpenCode server explicitly instead of orphaning it.
+    kill_opencode_server();
     std::process::exit(0);
 }
 
@@ -6769,6 +6789,19 @@ mod tests {
         assert!(loaded.warnings.is_empty(), "warnings: {:?}", loaded.warnings);
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn format_document_text_rejects_path_like_extensions() {
+        let escaped = tauri::async_runtime::block_on(format_document_text(
+            "../../etc/passwd".into(),
+            "x".into(),
+        ))
+        .expect_err("traversal extension must be rejected");
+        assert!(escaped.contains("invalid file extension"), "unexpected: {escaped}");
+        let empty = tauri::async_runtime::block_on(format_document_text(String::new(), "x".into()))
+            .expect_err("empty extension must be rejected");
+        assert!(empty.contains("invalid file extension"), "unexpected: {empty}");
     }
 
     #[test]

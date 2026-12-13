@@ -529,6 +529,21 @@ test("docked Explorer hides the duplicate scan-count and privacy lines", () => {
   assert.match(html, /#architecture:not\(\.fullscreen\) #arch-message\.error \{ display: block; \}/);
 });
 
+test("startup restores tabs in parallel and defers non-critical probes", () => {
+  assert.match(main, /await Promise\.all\(session\.documents\.map\(\(saved\) => restore\(saved\)\)\)/);
+  assert.match(main, /whenIdle\(\(\) => void refreshProjectButtons\(\), 1200\);/);
+  assert.match(main, /if \(docText\.length > 1_000_000\) return;/);
+});
+
+test("split editor pane is wired with its own tab picker and resizer", () => {
+  assert.match(html, /id="editor-secondary" class="hidden"/);
+  assert.match(html, /id="editor-splitter" class="hidden" role="separator"/);
+  assert.match(main, /async function toggleSplitEditor\(force\?: boolean\): Promise<void>/);
+  assert.match(main, /function createSplitState\(tab: EditorTab\): EditorState/);
+  assert.match(main, /splitTab = previousActive;/);
+  assert.match(main, /label: "Split Editor Right"/);
+});
+
 test("OpenCode assistant docks in a right pane, not the bottom terminal", () => {
   assert.match(html, /id="opencode-pane" class="side-pane hidden"/);
   assert.match(html, /data-view="opencode"[^>]*>.*◆.*OpenCode/);
