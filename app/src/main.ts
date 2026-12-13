@@ -11,8 +11,7 @@ import {
   type LayoutPreference,
 } from "./layout";
 import { EditorView } from "codemirror";
-import { Compartment, EditorState, Prec, RangeSet, StateEffect, StateField } from "@codemirror/state";
-import type { Text } from "@codemirror/state";
+import { Compartment, EditorState, Prec, RangeSet, StateEffect, StateField, Text } from "@codemirror/state";
 import {
   defaultKeymap,
   history,
@@ -1301,12 +1300,22 @@ function reportRunFailure(stderr: string, stdout: string, source: string, fallba
   setRunProblemRows([genericProblemRow(lastLine, source)]);
 }
 
+let lastProblemsSignature = "";
+
 function renderProblems(rows = problemRows) {
+  const severity = ($("problems-severity") as HTMLSelectElement).value;
+  const visible = severity === "all" ? rows : rows.filter((row) => row.severity === severity);
+  // Lint batches often re-deliver identical diagnostics while typing;
+  // rebuilding hundreds of DOM rows for an unchanged list is pure jank.
+  const signature = `${severity}|${rows.length}|${visible
+    .slice(0, 300)
+    .map((r) => `${r.path ?? ""}:${r.line}:${r.column}:${r.source}:${r.message}`)
+    .join("\n")}`;
+  if (signature === lastProblemsSignature && $("problems").childElementCount > 0) return;
+  lastProblemsSignature = signature;
   const box = $("problems");
   box.textContent = "";
   $("count").textContent = String(rows.length);
-  const severity = ($("problems-severity") as HTMLSelectElement).value;
-  const visible = severity === "all" ? rows : rows.filter((row) => row.severity === severity);
   if (rows.length === 0) {
     const p = document.createElement("div");
     p.className = "empty";
@@ -2028,15 +2037,24 @@ async function renderWelcomeRecents(): Promise<void> {
   }
 }
 
+const WELCOME_DOC = Text.of(WELCOME_TEXT.split("\n"));
+let welcomeRecentsAt = 0;
+
 function syncWelcomeOverlay(): void {
   const overlay = $("welcome-overlay");
   const doc = view.state.doc;
+  // Length first: this runs on every keystroke, so never stringify the
+  // document just to compare against the (tiny) welcome text.
+  const shapeMatches = doc.length === 0
+    || (doc.length === WELCOME_TEXT.length && doc.eq(WELCOME_DOC));
   const show = Boolean(
-    activeTab && !activeTab.path && !documentIsDirty(doc)
-    && (doc.toString() === WELCOME_TEXT || doc.length === 0),
+    activeTab && !activeTab.path && shapeMatches && !documentIsDirty(doc),
   );
   overlay.classList.toggle("hidden", !show);
-  if (show) void renderWelcomeRecents();
+  if (show && Date.now() - welcomeRecentsAt > 30_000) {
+    welcomeRecentsAt = Date.now();
+    void renderWelcomeRecents();
+  }
 }
 
 function installSplitResizer(): void {
@@ -2419,8 +2437,16 @@ function installExplorerResizer() {
   sync();
 }
 
+let sessionDocVersion = 0;
+let lastPersistedSessionKey = "";
+
 function persistEditorTabs() {
   if (!($("restore-session-on-startup") as HTMLInputElement).checked) return;
+  // Selection-only changes also schedule a save; if no document changed
+  // since the last successful persist, re-serializing every dirty tab
+  // (full-text copies) is pure waste.
+  const persistKey = `${sessionDocVersion}:${editorTabs.length}:${activeTab?.id ?? 0}:${recentlyClosedTabs.length}`;
+  if (persistKey === lastPersistedSessionKey) return;
   const serialize = (tab: EditorTab): DocumentTabSession => ({
     path: tab.path,
     suggestedName: tab.suggestedName,
@@ -2440,6 +2466,7 @@ function persistEditorTabs() {
         closedTabs: recentlyClosedTabs.map(serialize),
       }),
     );
+    lastPersistedSessionKey = persistKey;
   } catch (error) {
     say(`Could not persist editor session: ${String(error)}`);
   }
@@ -3851,12 +3878,20 @@ async function handleWindowCloseRequest(event: { preventDefault: () => void }) {
 // ---------- Editor ----------
 let lspChangeTimer = 0;
 
+let lastLspDoc: Text | null = null;
+
 function scheduleLspSync() {
   if (lspChangeTimer) window.clearTimeout(lspChangeTimer);
   lspChangeTimer = window.setTimeout(() => {
     lspChangeTimer = 0;
     if (!activeTab?.path) return;
-    lspDocumentChanged(view.state.doc.toString());
+    const doc = view.state.doc;
+    // CodeMirror doc objects are immutable: same reference means the
+    // server already has this exact text (e.g. timer reset by a
+    // selection-only update), so skip the full-text resend.
+    if (doc === lastLspDoc) return;
+    lastLspDoc = doc;
+    lspDocumentChanged(doc.toString());
   }, 250);
 }
 
@@ -4612,6 +4647,7 @@ function createEditorState(doc: string, previous?: EditorState): EditorState {
           scheduleSemanticTokens(view);
           scheduleInlayHints(view);
           syncWelcomeOverlay();
+          sessionDocVersion++;
           scheduleChangeVerification();
           scheduleAutosave();
           // Auto-detect language for any tab that still has no mode. This
