@@ -1140,7 +1140,7 @@ function renderFileTree() {
       : `${entry.name} — double-click or press Enter to ${expanded.has(entry.path) ? "collapse" : "expand"}; drop files here to move`;
     row.dataset.index = String(index);
     row.style.top = `${index * rowHeight}px`;
-    row.style.paddingInlineStart = `${8 + entry.depth * 18}px`;
+    row.style.paddingInlineStart = `${8 + entry.depth * 12}px`;
     if (entry.path !== scan?.root && entry.kind !== "link") {
       row.draggable = true;
       row.addEventListener("dragstart", (event) => {
