@@ -68,7 +68,7 @@ test("dependency sandbox reports conflicts, unpinned versions and lockfile misma
       name: "package-lock.json",
       content: JSON.stringify({
         packages: {
-          "node_modules/left": { version: "1.9.0" },
+          "node_modules/left": { version: "2.9.0" },
           "node_modules/right": { version: "2.0.0" },
         },
       }),
@@ -77,8 +77,11 @@ test("dependency sandbox reports conflicts, unpinned versions and lockfile misma
   assert.equal(report.declarations, 4);
   assert.equal(report.isolated, true);
   const critical = report.findings.filter((finding) => finding.severity === "critical");
-  assert.ok(critical.some((finding) => finding.package === "left" && /[Dd]ifferent version constraints/.test(finding.message)));
+  // npm `left` (^1.0.0, locked 2.9.0) mismatches its own lockfile. The Python
+  // `left==1.4.0` is a different ecosystem's package: it must not merge with
+  // the npm declaration into a cross-ecosystem "conflict".
   assert.ok(critical.some((finding) => finding.package === "left" && /Locked version/.test(finding.message)));
+  assert.ok(!critical.some((finding) => /[Dd]ifferent version constraints/.test(finding.message)));
   assert.ok(report.findings.some((finding) => finding.package === "loose" && /not pinned/.test(finding.message)));
   assert.ok(report.findings.some((finding) => finding.severity === "info" && /Isolated check/.test(finding.message)));
 });
@@ -190,6 +193,59 @@ test("technical debt detects complexity, repeated lines and markers", () => {
   assert.equal(report.files[0].markers, 1);
   assert.ok(report.files[0].risk > 0);
   assert.ok(["Low", "Moderate", "High", "Critical"].includes(report.files[0].level));
+});
+
+test("dependency sandbox separates ecosystems, python markers, and partial npm sets", () => {
+  const report = analyzeSandbox([
+    {
+      path: "/p/package.json",
+      name: "package.json",
+      content: JSON.stringify({ dependencies: { uuid: "^9.0.0", partial: ">=1.0.0 1.2" } }),
+    },
+    {
+      path: "/p/package-lock.json",
+      name: "package-lock.json",
+      content: JSON.stringify({
+        packages: {
+          "node_modules/uuid": { version: "9.1.0" },
+          "node_modules/partial": { version: "9.9.9" },
+        },
+      }),
+    },
+    {
+      path: "/p/requirements.txt",
+      name: "requirements.txt",
+      content: 'uuid==1.4.0\nrequests[security]>=2.28; python_version > "3.8"\n',
+    },
+    {
+      path: "/p/pyproject.toml",
+      name: "pyproject.toml",
+      content: '[project]\nname = "demo"\ndependencies = ["flask~=2.2"]\n',
+    },
+  ]);
+  // Same name in npm and Python is not a conflict, and each ecosystem checks
+  // against its own lock data.
+  assert.ok(!report.findings.some((finding) => finding.package === "uuid" && finding.severity === "critical"));
+  // Environment markers and extras do not make a requirement "unpinned".
+  assert.ok(!report.findings.some((finding) => finding.package === "requests" && /not pinned/.test(finding.message)));
+  // ~=2.2 (from pyproject) has no lock entry, so only the no-locked-version
+  // warning may appear for flask — never a bogus mismatch or unpinned claim
+  // about a compatible-release spec.
+  assert.ok(!report.findings.some((finding) => finding.package === "flask" && /not pinned/.test(finding.message)));
+  // A bare partial version in an npm comparator set is a range, not an exact
+  // pin: it must not produce a false locked-version mismatch critical.
+  assert.ok(!report.findings.some((finding) => finding.package === "partial" && finding.severity === "critical"));
+});
+
+test("technical debt ignores trivial repeated lines and counts lines exactly", () => {
+  const report = analyzeDebt([
+    { path: "/p/a.ts", extension: "ts", content: "function a() {\n  if (a) {\n    doThing();\n  }\n}\n" },
+    { path: "/p/b.ts", extension: "ts", content: "function b() {\n  if (b) {\n    doThing();\n  }\n  if (b) {\n  }\n}\n" },
+  ]);
+  const a = report.files.find((file) => file.path.endsWith("a.ts"));
+  // `}` / `{` lines repeat in every file by construction and are not debt.
+  assert.equal(a.duplicated, 1);
+  assert.equal(a.lines, 5);
 });
 
 test("technical debt returns an empty report for an empty project", () => {

@@ -612,22 +612,11 @@ export function convertUnit(value: number, fromUnit: string, toUnit: string): nu
   if (!from) fail(`Unknown source unit '${fromUnit}'`);
   if (!to) fail(`Unknown target unit '${toUnit}'`);
   if (from.group !== to.group) fail(`Cannot convert ${fromUnit} to ${toUnit}`);
-  if (from.group === "temperature") {
-    // Reserved for future implementation; temperature needs offset conversion.
-    fail("Temperature conversion is not available yet");
-  }
   return (value * from.factor) / to.factor;
 }
 
 export function availableUnits(): string[] {
   return Object.keys(UNIT_FACTORS).sort();
-}
-
-// Kept as a named export for tests and future UI grouping without exposing mutable data.
-export function unitGroups(): string[] {
-  const groups = new Set<string>();
-  for (const unit of Object.values(UNIT_FACTORS)) groups.add(unit.group);
-  return [...groups].sort();
 }
 
 export function unitsByGroup(): Record<string, string[]> {

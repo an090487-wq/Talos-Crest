@@ -8,12 +8,16 @@ mentor **Sagar Morde**. This project is dedicated in their honor. See the root
 [MIT License](../LICENSE) for reuse terms.
 
 Talos is a code editor with diagnostics, PDF viewing, extensions, templates, and
-code execution. Desktop builds run Python 3, JavaScript/Node, C/GCC, C++/G++,
-Rust, Go, Java 11+, Bash, PHP, and Ruby from bundled language configs. The
-Android app can run Python, JavaScript, C, C++, and Java programs locally through
-Termux, and preview HTML with inline CSS and JavaScript in the app. Code is sent
-to the installed Termux app on the same phone, not uploaded to an online runner.
-Desktop runs use the matching local toolchain in `PATH`.
+code execution. Desktop builds ship more than 50 runnable languages from bundled
+configs, including Python, JavaScript/Node, TypeScript, C, C++, Rust, Go, Java,
+C#, Kotlin, Scala, Swift, Dart, Ruby, PHP, R, SQLite, Perl, Lua, Haskell, OCaml,
+Elixir, Erlang, Clojure, Groovy, Crystal, Nim, Zig, D, Fortran, Pascal, Tcl,
+Racket, Scheme, Verilog, VHDL, Octave, Assembly, COBOL, Prolog, Solidity,
+WebAssembly, PowerShell, and the common shells. The Android app can run Python,
+JavaScript, C, C++, and Java programs locally through Termux, and preview HTML
+with inline CSS and JavaScript in the app. Code is sent to the installed Termux
+app on the same phone, not uploaded to an online runner. Desktop runs use the
+matching local toolchain in `PATH`.
 
 ## Workspace appearance
 
@@ -55,13 +59,67 @@ remembers recent commands for the window, and supports arrow keys, Enter, and
 Escape. Ctrl+P remains the dedicated project file search.
 
 The bottom workspace has Problems, Output, Terminal, Build, and Debug Console
-channels. Problems and Output are live. Build and Debug Console remain explicit
-empty states because this build has no build provider or debug adapter. The
-panel can be hidden and reopened from the status bar, and its active channel is
-remembered per window. The panel height, its maximized state, and the divider
-positions are stored per window, so the editor, PDF, and terminal arrangement is
-restored on the next launch. The bottom-panel **Max** button temporarily gives
-the panel the whole workspace; **Restore** returns to the saved height.
+channels. Problems and Output are live. **Build** runs the active language's
+configured build command (or the chosen language for an unsaved file) and shows
+stdout, stderr, and the exit code; use the toolbar **Build** button,
+**Ctrl+Shift+B**, or the Build channel's own button. Compiled languages write to
+a private temporary path so no binaries or class files appear next to your
+source. Interpreted languages report that they have no build step and should be
+run instead. When a run or build fails, its compiler/interpreter diagnostics
+(gcc/clang, Rust, Python tracebacks, javac, Go) are parsed into the Problems
+panel — click a row to jump to the file and line — and the panel switches to
+Problems. Output rows from a run coexist with editor diagnostics instead of
+being wiped by the next lint. The Debug Console keeps a structured transcript
+of run/build sessions (start, interleaved stdout/stderr, exit code and
+duration) under its own Clear button; Talos still has no DAP debug adapter, so
+there are no breakpoints or variable inspection. The panel can be hidden and reopened from the status bar, and
+its active channel is remembered per window. The panel height, its maximized
+state, and the divider positions are stored per window, so the editor, PDF, and
+terminal arrangement is restored on the next launch. The bottom-panel **Max**
+button temporarily gives the panel the whole workspace; **Restore** returns to
+the saved height.
+
+Run and Build use the toolchain already on `PATH`. R needs `Rscript`, SQL runs
+on the SQLite engine bundled with Talos against an in-memory database (so
+scripts are repeatable, leave no database file behind, and need no system
+`sqlite3` binary), Perl needs `perl`, Lua needs `lua`, and TypeScript builds
+with `tsc --noEmit` while running through `node`. Compiled languages use their
+normal single-file compiler (`gcc`, `g++`, `rustc`, `go build`, `javac`, `kotlinc`,
+`scalac`, `swiftc`, `dart compile`, `ghc`, `groovyc`, `crystal`, `nim`, `zig`,
+`dmd`, `gfortran`, `fpc`, `nasm`, `cobc`, `wat2wasm`, `csc`, `valac`, `odin`, or
+`hare`) and write intermediate files only to private temporary paths. Java runs
+source files through `java` 11+. A missing toolchain is reported in the Output or
+Build channel with the command's own error rather than a silent failure.
+
+The **Database** rail item opens the SQL Workbench: open or create a SQLite
+database file, browse its tables and views with row counts, run queries
+(Ctrl+Enter), and edit data directly in the spreadsheet grid — cell edits
+write back keyed by the table's primary key (or rowid), literal `NULL` writes
+SQL NULL, and rows can be inserted (column defaults) or deleted from the grid.
+Query results are capped at 1,000 rows per statement; writes via editing are
+validated against the live schema in the backend.
+
+Language configs are treated as extension/plugin data. JSON that is malformed,
+uses an unsafe id or extension, omits `{file}`, or tries to claim an id or
+extension already owned by another language is skipped without disabling the
+healthy languages. Bundled languages always win over `TALOS_LANG_DIR` or
+extension directories during merges: a plugin may add a new language, but it
+cannot shadow or hijack `.py`, `.rs`, or another built-in extension. The same
+fail-soft rule applies to installed extension packs and the extension state
+file: a corrupt pack, manifest, or state entry is skipped individually (and
+rejected at install time by the same validation), never breaking resolution
+or listing for the healthy languages. This keeps a bad third-party pack from
+breaking the editor.
+
+Language intelligence is layered so no optional component can produce a false
+build failure. Syntax highlighting is automatic (filename first, then shebang,
+fence, and content signals) and a highlighting package that fails to load
+degrades the tab to plain text instead of blocking the file open. Well-known
+language servers are optional and are started only when the single configured
+binary is actually installed; when one is missing, incompatible, or never
+answers, Talos keeps its local pattern checks and says so in the status bar.
+Run and Build never use the highlighter or a language server — they execute
+only the configured `{file}` command in the Output or Build channel.
 
 PDFs open beside the editor so code, the terminal/Ollama, and the document are
 usable at the same time. The PDF's width, page, zoom, dark mode, and the choice
@@ -85,6 +143,14 @@ types `ollama run <model>` into the PTY; it never passes toolbar text through a
 shell string. The chosen model name is remembered per window. Ollama itself must
 already be installed on the device.
 
+To move generated code into the file you are editing, select it in the terminal
+and choose **→ Editor** in the terminal toolbar. The selection is inserted at the
+cursor of the active tab. **Ctrl+Shift+V** (also available from the command
+palette) opens **Insert code into file** anywhere, including the terminal: paste
+the answer, then choose **Insert at cursor**, **Replace file**, or **New file**.
+Markdown code fences and the explanation around them are stripped automatically,
+so `Here is the fix:\n```py … ``` ` inserts only the code.
+
 ## Editor document behavior
 
 The editor uses CodeMirror 6's document model and viewport rendering rather than
@@ -96,9 +162,18 @@ undo history cannot leak across documents. Dirty state is compared with the
 last successfully loaded or saved document, so undoing back to that snapshot
 clears the unsaved indicator; the comparison short-circuits on length changes so
 typing does not scan the whole document. Diagnostics, outline parsing, and
-session persistence are debounced and deferred to idle time, and
-language-provided completion is requested on demand with Ctrl+Space so large
-files stay responsive while typing.
+session persistence are debounced and deferred to idle time. Completion
+activates while typing from four merged sources — the language server (when
+installed), installed snippet packs, built-in per-language keywords/snippets,
+and words already in the document — and **Tab accepts** the highlighted
+candidate (Tab still indents when no popup is open).
+
+Syntax highlighting is automatic. Talos matches the file name and extension
+first, then falls back to the shebang, fenced code marker, markup/data shape,
+and language-specific content signals. This also covers pasted code, restored
+tabs, and files with no extension, so opening a document never requires a
+manual language choice. **Edit → Set language mode** remains available as an
+explicit override, and an override is not replaced by later auto-detection.
 
 The extension market includes free, MIT-licensed snippet packs for C, Python,
 Java, HTML, Rust, R, Ruby, and Swift. Install and enable a pack, then press
@@ -114,8 +189,11 @@ being corrupted by a text save.
 **Preview** opens Live Studio beside the editor. It renders the current HTML
 buffer in a sandboxed iframe with scripts enabled but without same-origin access
 to the IDE, so preview code cannot read editor state, invoke Tauri commands, or
-navigate the application. The preview refreshes after edits settle and can be
-reloaded manually. Viewport presets switch between fit-to-pane, 375, 768, and
+navigate the application. Pressing **Run** on an `.html` or `.htm` file opens
+Live Studio directly and closes the bottom workspace, so the Output panel is
+never shown for an HTML run. CSS shows its existing explanation in Output, and
+JavaScript and PHP keep running in the Output channel like every other
+language. The preview refreshes after edits settle and can be reloaded manually. Viewport presets switch between fit-to-pane, 375, 768, and
 1024 pixels, and the choice is remembered per window. An optional console panel
 captures `console.log`/`info`/`warn`/`error`, uncaught errors, and unhandled
 promise rejections through a nonce-checked bridge that only accepts messages
@@ -513,9 +591,10 @@ rules, and IPC surface. No Chronicle work runs on the editor UI thread.
 Talos Crest does not require an account, cloud service, or network connection.
 The AppImage bundles the frontend, language configs, and WebKitGTK/GTK runtime;
 it does not need Node.js or npm to render the UI. Running source needs the
-matching host toolchain (`python3`, `node`, `gcc`, `g++`, `rustc`, `go`, `java`,
-`bash`, `php`, or `ruby`) in `PATH`. Compiled languages use a unique temporary
-output path, so read-only source folders stay untouched. It still uses the host
+matching host toolchain for that language (for example `python3`, `node`,
+`gcc`, `g++`, `rustc`, `go`, `java`, `bash`, `php`, or `ruby`) in `PATH`.
+Compiled languages use a unique temporary output path, so read-only source
+folders stay untouched. It still uses the host
 C library, so the current x86_64 build requires glibc 2.38 or newer. Settings
 and extension state use `XDG_CONFIG_HOME` when set (otherwise
 `~/.config/talos`). Project operations are

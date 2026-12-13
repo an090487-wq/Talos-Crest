@@ -3,7 +3,8 @@ import { runSentinelScan } from "./engine";
 import { loadHistory, setSuppression } from "./store";
 import { ADAPTERS, detectAdapter, parseAdapterFindings, runAdapter } from "./adapters";
 import { computeScore } from "./score";
-import { reportToHtml, reportToJson } from "./report";
+import { reportToHtml, reportToJson, reportToPdfBytes } from "./report";
+import { writeBytes } from "../platform";
 import type { SentinelFinding, SentinelReport } from "./types";
 import { save } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
@@ -144,9 +145,13 @@ const ADAPTER_NOTES: Record<string, string> = {
   cargo_audit: "reads local Cargo.lock and advisory data (if configured by cargo-audit)",
   gitleaks: "scans local files (no source upload)",
   osv_scanner: "may query OSV advisory database depending on mode",
+  semgrep: "runs locally against source code",
+  trivy: "may query vulnerability database depending on mode",
+  bandit: "runs locally on Python source files",
+  pip_audit: "runs locally in a Python virtual environment",
 };
 
-async function runExternalAdapter(id: "npm_audit" | "cargo_audit" | "gitleaks" | "osv_scanner"): Promise<void> {
+async function runExternalAdapter(id: "npm_audit" | "cargo_audit" | "gitleaks" | "osv_scanner" | "semgrep" | "trivy" | "bandit" | "pip_audit"): Promise<void> {
   const root = getWindowValue("talos.workspace-root");
   if (!root) { $("sentinel-summary").textContent = "Select a workspace before running external scanners."; return; }
   const note = ADAPTER_NOTES[id] || "runs locally";
@@ -171,18 +176,38 @@ async function runExternalAdapter(id: "npm_audit" | "cargo_audit" | "gitleaks" |
   }
 }
 
-async function exportReport(kind: "json" | "html"): Promise<void> {
+async function exportReport(kind: "json" | "html" | "pdf"): Promise<void> {
   if (!lastReport) { $("sentinel-summary").textContent = "Run a scan before exporting a report."; return; }
-  const content = kind === "json" ? reportToJson(lastReport) : reportToHtml(lastReport);
-  const defaultName = kind === "json" ? "sentinel-report.json" : "sentinel-report.html";
+  let content: string | Uint8Array<ArrayBuffer>;
+  let defaultName: string;
+  switch (kind) {
+    case "json":
+      content = reportToJson(lastReport);
+      defaultName = "sentinel-report.json";
+      break;
+    case "html":
+      content = reportToHtml(lastReport);
+      defaultName = "sentinel-report.html";
+      break;
+    case "pdf":
+      content = reportToPdfBytes(lastReport);
+      defaultName = "sentinel-report.pdf";
+      break;
+  }
   try {
     const path = await save({ defaultPath: defaultName, filters: [{ name: kind.toUpperCase(), extensions: [kind] }] });
     if (!path) return;
-    await invoke("write_file", { path, contents: content });
+    if (content instanceof Uint8Array) {
+      await writeBytes(path, content, true);
+    } else {
+      await invoke("write_file", { path, contents: content });
+    }
     $("sentinel-summary").textContent = `Report exported: ${path}`;
   } catch {
     // Browser fallback
-    const blob = new Blob([content], { type: kind === "json" ? "application/json" : "text/html" });
+    const blob = content instanceof Uint8Array
+      ? new Blob([content], { type: "application/pdf" })
+      : new Blob([content], { type: kind === "json" ? "application/json" : "text/html" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url; a.download = defaultName; a.click();
@@ -211,7 +236,7 @@ export function initSentinel(
     const el = document.getElementById(id);
     if (el) el.addEventListener("change", () => { if (lastReport) render(lastReport); });
   }
-  const bind = (id: string, tool: "npm_audit" | "cargo_audit" | "gitleaks" | "osv_scanner") => {
+  const bind = (id: string, tool: "npm_audit" | "cargo_audit" | "gitleaks" | "osv_scanner" | "semgrep" | "trivy" | "bandit" | "pip_audit") => {
     const btn = document.getElementById(id);
     if (btn) btn.addEventListener("click", () => { void runExternalAdapter(tool); });
   };
@@ -219,9 +244,15 @@ export function initSentinel(
   bind("sentinel-run-cargo-audit", "cargo_audit");
   bind("sentinel-run-gitleaks", "gitleaks");
   bind("sentinel-run-osv-scanner", "osv_scanner");
+  bind("sentinel-run-semgrep", "semgrep");
+  bind("sentinel-run-trivy", "trivy");
+  bind("sentinel-run-bandit", "bandit");
+  bind("sentinel-run-pip-audit", "pip_audit");
   const jsonBtn = document.getElementById("sentinel-export-json");
   if (jsonBtn) jsonBtn.addEventListener("click", () => { void exportReport("json"); });
   const htmlBtn = document.getElementById("sentinel-export-html");
   if (htmlBtn) htmlBtn.addEventListener("click", () => { void exportReport("html"); });
+  const pdfBtn = document.getElementById("sentinel-export-pdf");
+  if (pdfBtn) pdfBtn.addEventListener("click", () => { void exportReport("pdf"); });
   void refreshAdapterStatus();
 }

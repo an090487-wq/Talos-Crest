@@ -1,0 +1,8 @@
+{
+  "id": "perl",
+  "name": "Perl",
+  "extensions": [".pl", ".pm"],
+  "run": "perl {file}",
+  "build": null,
+  "paths": []
+}

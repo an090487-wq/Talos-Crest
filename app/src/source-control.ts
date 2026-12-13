@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { askConfirm } from "./ui/dialogs";
+import { askConfirm, askText } from "./ui/dialogs";
 import { workspaceRoot } from "./workspace";
 import { sameWorkspaceRoot } from "./workspace-paths";
 
@@ -572,6 +572,49 @@ export function initSourceControl(): void {
       await invoke("git_init", { root });
       await refresh();
     }).catch(reportError);
+  });
+  el("sc-stash").addEventListener("click", () => {
+    void (async () => {
+      const message = await askText("Stash changes", {
+        label: "Stash message",
+        confirmLabel: "Stash",
+        value: "work in progress",
+      });
+      if (!message) return;
+      await withGitAction(async () => {
+        const root = await requireRoot();
+        await invoke("git_stash_push", { root, message });
+        await refresh();
+      }).catch(reportError);
+    })();
+  });
+  el("sc-stash-pop").addEventListener("click", () => {
+    void withGitAction(async () => {
+      const root = await requireRoot();
+      await invoke("git_stash_pop", { root });
+      await refresh();
+    }).catch(reportError);
+  });
+  el("sc-blame").addEventListener("click", () => {
+    void (async () => {
+      const target = diffOpenPath ?? selectedFile?.path ?? null;
+      if (!target) {
+        reportError(new Error("Select a file first, then blame it."));
+        return;
+      }
+      await withGitAction(async () => {
+        const root = await requireRoot();
+        const relative = target;
+        const lines = await invoke<Array<{ line: number; author: string; commit: string; summary: string }>>(
+          "git_blame",
+          { root, path: relative },
+        );
+        const text = lines.length
+          ? lines.map((l) => `${String(l.line).padStart(5)}  ${l.commit.slice(0, 7)}  ${l.author || "?"}  ${l.summary}`).join("\n")
+          : "No blame information (file may be untracked or new).";
+        showDiff(`Blame — ${relative}`, text, target);
+      }).catch(reportError);
+    })();
   });
   el("sc-stage-all").addEventListener("click", () => {
     void withGitAction(async () => {

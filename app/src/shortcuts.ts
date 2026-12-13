@@ -19,6 +19,12 @@ export interface Shortcut {
    * to "app".
    */
   scope?: ShortcutScope;
+  /**
+   * App bindings normally ignore key events while the integrated terminal has
+   * focus so xterm keeps Ctrl+C, Ctrl+Shift+Arrow, and friends. Terminal-safe
+   * bindings opt back in for actions that deliberately work from the terminal.
+   */
+  terminalSafe?: boolean;
   run?: () => void | Promise<void>;
 }
 
@@ -258,10 +264,12 @@ export function installGlobalShortcuts(): void {
     if (event.defaultPrevented || event.isComposing) return;
     const target = event.target instanceof HTMLElement ? event.target : null;
     // xterm needs every key, including modified ones such as Ctrl+C and
-    // Ctrl+Shift+Arrow. App shortcuts must not hijack terminal input.
-    if (target?.classList.contains("xterm-helper-textarea")) return;
+    // Ctrl+Shift+Arrow. App shortcuts must not hijack terminal input unless
+    // the binding explicitly opts in with terminalSafe.
+    const inTerminal = target?.classList.contains("xterm-helper-textarea") ?? false;
     const modifier = event.ctrlKey || event.metaKey || event.altKey;
     for (const { shortcut, parsed } of appBindings) {
+      if (inTerminal && !shortcut.terminalSafe) continue;
       if (!matchesShortcut(event, parsed)) continue;
       // Never steal plain typing keys from inputs, but let modified keys and
       // function keys work everywhere (including search fields and dialogs).

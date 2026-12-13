@@ -43,7 +43,7 @@ interface PendingError {
   key: string;
   relativePath: string | null;
   message: string;
-  sourceKind: "diagnostic" | "run";
+  sourceKind: "diagnostic" | "run" | "build";
   line: number | null;
   createdAt: number;
   linked: Set<string>;
@@ -69,6 +69,7 @@ const MAX_CHANGED_PATHS = 32;
 const MAX_LINKS_PER_BATCH = 24;
 const DEFAULT_LINK_WINDOW_MS = 15 * 60 * 1000;
 const DEFAULT_RECORD_TTL_MS = 5 * 60 * 1000;
+const GATE_CACHE_MS = 15 * 1000;
 
 // The Rust evidence redactor treats any line containing one of these words as
 // sensitive. Error messages regularly contain "token" in the benign parser
@@ -154,6 +155,7 @@ export class ErrorChronicleBridge {
   private readonly recordTtlMs = DEFAULT_RECORD_TTL_MS;
   private readonly seenDiagnostics = new Map<string, number>();
   private readonly seenRuns = new Map<string, number>();
+  private gateCache: { root: string; enabled: boolean; checkedAt: number } | null = null;
   private readonly runs = new Map<string, RunCapture>();
   private pending: PendingError[] = [];
 
@@ -171,11 +173,24 @@ export class ErrorChronicleBridge {
 
   private async gateRoot(preferredRoot: string | null): Promise<string | null> {
     if (!preferredRoot) return null;
+    // chronicle_status is an IPC round-trip; every lint batch used to pay it.
+    // Cache the enabled verdict per root briefly (the user can still toggle
+    // Chronicle in its dialog; the cache expires within seconds).
+    const now = this.now();
+    const cached = this.gateCache;
+    if (cached && cached.root === preferredRoot && now - cached.checkedAt < GATE_CACHE_MS) {
+      if (!cached.enabled) return null;
+      const current = this.currentRoot();
+      if (current && !sameWorkspaceRoot(current, preferredRoot)) return null;
+      return preferredRoot;
+    }
     try {
       const status = await this.invoke<{ settings?: { enabled?: boolean } }>("chronicle_status", {
         root: preferredRoot,
       });
-      if (status?.settings?.enabled !== true) return null;
+      const enabled = status?.settings?.enabled === true;
+      this.gateCache = { root: preferredRoot, enabled, checkedAt: this.now() };
+      if (!enabled) return null;
       const current = this.currentRoot();
       if (current && !sameWorkspaceRoot(current, preferredRoot)) return null;
       return preferredRoot;
@@ -210,6 +225,14 @@ export class ErrorChronicleBridge {
   }
 
   private prune(now: number) {
+    // Expire dedupe memory too: without this, an error that was fixed and
+    // later recurs is never recorded again (the TTL was effectively dead
+    // for repeats, since remember() only sweeps when a new key arrives).
+    for (const map of [this.seenDiagnostics, this.seenRuns]) {
+      for (const [key, time] of map) {
+        if (now - time > this.recordTtlMs) map.delete(key);
+      }
+    }
     for (const [id, capture] of this.runs) {
       if (now - capture.updatedAt > this.recordTtlMs) this.runs.delete(id);
     }
@@ -371,6 +394,104 @@ export class ErrorChronicleBridge {
       this.pending = this.pending.slice(-MAX_PENDING_ERRORS);
     }
     return observation;
+  }
+
+  /** Record a failed build the same bounded, redacted way as a failed run. */
+  async recordBuildFailure(input: Omit<RunFailureInput, "runId">): Promise<ChronicleObservationRecord | null> {
+    const root = this.currentRoot();
+    if (!root) return null;
+    const now = this.now();
+    this.prune(now);
+
+    const enabledRoot = await this.gateRoot(root);
+    if (!enabledRoot) return null;
+
+    const relativePath = toWorkspaceRelativePath(enabledRoot, input.path);
+    const sourcePath = safeSourcePath(relativePath);
+    const language = compact(redactChronicleText(input.language || "Program", 80)) || "Program";
+    const message = compact(redactChronicleText(input.message, MAX_MESSAGE_CHARS));
+    const stderr = redactChronicleText(input.stderr, MAX_EVIDENCE_CHARS);
+    const stdoutTail = redactChronicleText(tailLines(input.stdout, 8), 600);
+    const evidence = redactChronicleText(
+      [message, stderr, stdoutTail ? `[stdout tail]\n${stdoutTail}` : ""]
+        .filter(Boolean)
+        .join("\n"),
+      MAX_EVIDENCE_CHARS
+    );
+    const exitCode = typeof input.exitCode === "number" && Number.isFinite(input.exitCode)
+      ? Math.trunc(input.exitCode)
+      : null;
+    const summary = firstLine(stderr) || message || "no error output";
+    const location = sourcePath ? ` in ${redactChronicleText(sourcePath, 1_024)}` : "";
+    const value = `Build failed (${language}, exit ${exitCode === null ? "unknown" : String(exitCode)})${location}: ${summary}`;
+
+    const observation = await this.observe(enabledRoot, {
+      kind: "error_memory",
+      predicate: "build_error",
+      value,
+      confidence: 0.9,
+      status: "verified",
+      sourceKind: "build",
+      sourcePath,
+      line: null,
+      evidence,
+    });
+    if (typeof observation?.id === "number") {
+      this.pending.push({
+        id: observation.id,
+        root: enabledRoot,
+        key: `build:${now}`,
+        relativePath: sourcePath,
+        message: summary,
+        sourceKind: "build",
+        line: null,
+        createdAt: now,
+        linked: new Set<string>(),
+      });
+      this.pending = this.pending.slice(-MAX_PENDING_ERRORS);
+    }
+    return observation;
+  }
+
+  /**
+   * Record the verified effect of an edit: which diagnostics it fixed and
+   * which it introduced. `summary`/`evidence` are pre-formatted by the
+   * caller (change-verification.ts) and bounded there; redaction applies
+   * again here like every other observation.
+   */
+  async recordChangeVerification(input: {
+    path: string | null;
+    summary: string;
+    evidence: string;
+    fixedCount: number;
+    introducedCount: number;
+  }): Promise<ChronicleObservationRecord | null> {
+    const root = this.currentRoot();
+    if (!root) return null;
+    this.prune(this.now());
+
+    const enabledRoot = await this.gateRoot(root);
+    if (!enabledRoot) return null;
+
+    const relativePath = toWorkspaceRelativePath(enabledRoot, input.path);
+    const sourcePath = safeSourcePath(relativePath);
+    const summary = compact(redactChronicleText(input.summary, MAX_MESSAGE_CHARS));
+    if (!summary) return null;
+    const evidence = redactChronicleText(input.evidence, MAX_EVIDENCE_CHARS);
+    const location = sourcePath ? ` in ${redactChronicleText(sourcePath, 1_024)}` : "";
+    const value = `Verified change${location}: ${summary}`;
+
+    return this.observe(enabledRoot, {
+      kind: "error_memory",
+      predicate: "verified_change",
+      value,
+      confidence: 0.9,
+      status: "verified",
+      sourceKind: "change",
+      sourcePath,
+      line: null,
+      evidence,
+    });
   }
 
   beginRun(id: string, language: string, path: string | null) {

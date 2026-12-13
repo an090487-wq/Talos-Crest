@@ -124,6 +124,22 @@ test("custom rules are validated, persisted in memory, and reported distinctly",
   clearCustomRules();
 });
 
+test("catastrophic-backtracking patterns are rejected at validation", () => {
+  const ruleWith = (pattern) => JSON.stringify([{
+    id: "risky", name: "Risky", message: "risky", pattern, flags: "g",
+    severity: "warning", languages: ["*"], enabled: true,
+  }]);
+  for (const pattern of ["(a+)+$", "(.*)*b", "(\\w+\\s?)*x", "(a|aa)+$", "(foo|foobar)+"]) {
+    const rejected = validateRuleJson(ruleWith(pattern));
+    assert.equal(rejected.ok, false, `should reject ${pattern}`);
+    assert.match(rejected.error, /catastrophic backtracking/i);
+  }
+  // Ordinary quantified patterns stay allowed.
+  for (const pattern of ["\\balert\\s*\\(", "TODO|FIXME", "\\d{2,4}", "(foo|bar)baz"]) {
+    assert.equal(validateRuleJson(ruleWith(pattern)).ok, true, `should accept ${pattern}`);
+  }
+});
+
 test("diagnostics panel receives both parser and engine results", async () => {
   clearCustomRules();
   const state = await stateFor("JavaScript", "// TODO: check\nvar x = 1;\nif (x == 2) {}\n");

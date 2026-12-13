@@ -475,7 +475,12 @@ export async function openChronicle() {
     await chooseWorkspace();
   }
   const selectedRoot = getWindowValue("talos.workspace-root") ?? root;
-  if (!selectedRoot) return;
+  if (!selectedRoot) {
+    // The user cancelled the folder picker: close the dialog instead of
+    // stranding it on a stale "No workspace selected" screen.
+    if (dialog().open) dialog().close();
+    return;
+  }
   currentRoot = selectedRoot;
   setStatus("Loading Chronicle…");
   await refreshNow();

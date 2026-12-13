@@ -20,6 +20,23 @@ replacing working functionality or adding visual gimmicks.
 - Responsive behaviour has recently been added for the shell, but module-specific
   layouts (Canvas, Calc, Chronicle, Architecture Explorer) still need review.
 
+## Professional declutter pass (implemented)
+
+- The unused Vite-template `app/src/styles.css` was removed; `design-system.css`
+  is the only imported stylesheet besides the shell rules in `index.html`.
+- The top bar now shows only primary instruments: Open, Save, Preview, Run,
+  Build, the run-language picker, search, and window controls.
+- Secondary toolbar buttons (Files, Explorer, Outline, PDF, Calc, Canvas,
+  Undo/Redo, Save As, Extensions, Templates) are hidden by the design system
+  at every window size. Rail-backed actions stay rail-only (per the existing
+  "More adds creation and UI size instead of repeating sidebar buttons"
+  rule); Outline and PDF are mirrored into the ⋯ menu along with the existing
+  overflow actions, and Theme/Code font became cycle items there, replacing
+  the three appearance selects.
+- Chrome was calmed: toolbar group separators and the header accent strip
+  recede, scrollbar thumbs no longer turn accent on hover, and the run-args
+  field expands only on focus.
+
 ## Incremental plan
 
 ### Increment 1 — shared interaction baseline (implemented)

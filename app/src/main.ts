@@ -35,14 +35,30 @@ import {
   rectangularSelection,
 } from "@codemirror/view";
 import {
+  acceptCompletion,
   autocompletion,
   closeBrackets,
   closeBracketsKeymap,
   completionKeymap,
+  completionStatus,
   snippetCompletion,
   startCompletion,
 } from "@codemirror/autocomplete";
-import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
+import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
+import { parseCompilerDiagnostics, type ParsedDiagnostic } from "./run-diagnostics";
+import { markdownPreviewDocument } from "./md-render";
+import { abbreviationBeforeCursor, expandAbbreviation } from "./emmet";
+import {
+  computeDelta,
+  formatDeltaEvidence,
+  hashText,
+  makeBaseline,
+  summarizeDelta,
+  type DiagnosticSnapshotRow,
+  type VerificationBaseline,
+} from "./change-verification";
+import { initSqlWorkbench, openSqlWorkbench } from "./sql-workbench";
+import { builtinCompletionsFor, wordCompletionOptions } from "./builtin-completions";
 import {
   bracketMatching,
   defaultHighlightStyle,
@@ -99,6 +115,9 @@ import { chooseWorkspace, createExplorerEntry, initArchitectureExplorer, openQui
 import { currentWorkspace, markWorkspaceIndexing, subscribeWorkspace } from "./workspace";
 import { sameWorkspaceRoot } from "./workspace-paths";
 import { initCommandPalette, openCommandPalette } from "./command-palette";
+import { initAiPasteUi, openAiPasteDialog } from "./ai-paste";
+import type { AiPasteMode } from "./ai-paste";
+import { detectLanguageNameFromContent, refineLanguageByContent } from "./language-detect";
 import { collectOutline } from "./outline";
 import { initSourceControl, openSourceControl } from "./source-control";
 import type { OutlineSymbol } from "./outline";
@@ -157,7 +176,12 @@ interface EditorTab extends DocumentTabSession {
   revision: string | null;
   dirty: boolean;
   languageName: string;
+  // Set only when the user picks a mode from the Set language dialog. Automatic
+  // detection must not replace an explicit choice.
+  languageManual?: boolean;
   problemRows: Row[];
+  runProblemRows?: Row[];
+  verifiedBaseline?: VerificationBaseline;
 }
 
 const tabRegistry = new DocumentTabRegistry<EditorTab>();
@@ -214,6 +238,7 @@ function scheduleEditorMeasure() {
   editorMeasureFrame = requestAnimationFrame(() => {
     editorMeasureFrame = 0;
     view?.requestMeasure?.();
+    scheduleMinimapDraw();
   });
 }
 
@@ -313,15 +338,19 @@ function applyBuiltinTheme(id: BuiltinThemeId, persist = true) {
  * wrap toggles, and the language reload that follows a save all jump away
  * from where the user was reading.
  */
-function restoreEditorScroll(scrollTop: number, tab: EditorTab | null): void {
+function restoreEditorScroll(scrollTop: number, scrollLeft: number, tab: EditorTab | null): void {
   view.scrollDOM.scrollTop = scrollTop;
+  view.scrollDOM.scrollLeft = scrollLeft;
   requestAnimationFrame(() => {
-    if (activeTab === tab) view.scrollDOM.scrollTop = scrollTop;
+    if (activeTab !== tab) return;
+    view.scrollDOM.scrollTop = scrollTop;
+    view.scrollDOM.scrollLeft = scrollLeft;
   });
 }
 
 function reconfigureTabThemes(theme: ReturnType<typeof buildTheme>) {
   const scrollTop = view.scrollDOM.scrollTop;
+  const scrollLeft = view.scrollDOM.scrollLeft;
   for (const tab of editorTabs) {
     tab.state = tab.state.update({
       effects: themeCompartment.reconfigure(theme),
@@ -329,7 +358,7 @@ function reconfigureTabThemes(theme: ReturnType<typeof buildTheme>) {
   }
   if (activeTab) {
     view.setState(activeTab.state);
-    restoreEditorScroll(scrollTop, activeTab);
+    restoreEditorScroll(scrollTop, scrollLeft, activeTab);
     syncHistoryButtons(view.state);
   }
 }
@@ -386,12 +415,13 @@ function setWordWrap(enabled: boolean) {
   wordWrap = enabled;
   const extension = enabled ? EditorView.lineWrapping : [];
   const scrollTop = view.scrollDOM.scrollTop;
+  const scrollLeft = view.scrollDOM.scrollLeft;
   for (const tab of editorTabs) {
     tab.state = tab.state.update({ effects: wrapCompartment.reconfigure(extension) }).state;
   }
   if (activeTab) {
     view.setState(activeTab.state);
-    restoreEditorScroll(scrollTop, activeTab);
+    restoreEditorScroll(scrollTop, scrollLeft, activeTab);
     syncHistoryButtons(view.state);
     view.focus();
   }
@@ -428,6 +458,32 @@ function currentSelection(): string | undefined {
 
 function insertCalcResult(text: string): void {
   if (!view) return;
+  const range = view.state.selection.main;
+  view.dispatch({
+    changes: { from: range.from, to: range.to, insert: text },
+    selection: { anchor: range.from + text.length },
+    scrollIntoView: true,
+  });
+  view.focus();
+}
+
+// Shared insertion path for pasted AI/clipboard code. "cursor" replaces the
+// selection when there is one, matching standard paste behaviour.
+function insertPastedCode(text: string, mode: AiPasteMode): void {
+  if (!view) return;
+  if (mode === "new-file") {
+    showNewUntitledTab(null, text);
+    return;
+  }
+  if (mode === "replace-document") {
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: text },
+      selection: { anchor: text.length },
+      scrollIntoView: true,
+    });
+    view.focus();
+    return;
+  }
   const range = view.state.selection.main;
   view.dispatch({
     changes: { from: range.from, to: range.to, insert: text },
@@ -537,8 +593,16 @@ const SHORTCUTS: Shortcut[] = [
   },
   { id: "edit.comment", label: "Toggle line comment", keys: "Mod+/", group: "Edit", scope: "editor", run: () => void toggleComment(view) },
   { id: "edit.complete", label: "Show completion", keys: "Ctrl+Space", group: "Edit", scope: "editor", run: () => void startCompletion(view) },
-  { id: "edit.format", label: "Format document", keys: "Shift+Alt+F", group: "Edit", scope: "editor", run: () => void guard(formatCurrentDocument) },
+  { id: "edit.format", label: "Format document", keys: "Shift+Alt+F", group: "Edit", scope: "editor", run: () => void guard(async () => { await formatCurrentDocument(); }) },
   { id: "edit.set-language", label: "Set language mode", keys: "", group: "Edit", run: () => openSetLanguageDialog() },
+  {
+    id: "edit.insert-code",
+    label: "Insert Ollama/clipboard code into file",
+    keys: "Mod+Shift+V",
+    group: "Edit",
+    terminalSafe: true,
+    run: () => openAiPasteDialog(),
+  },
 
   { id: "navigate.quick-open", label: "Quick Open", keys: "Mod+P", group: "Navigate", run: () => openQuickOpen() },
   { id: "navigate.goto-line", label: "Go to line", keys: "Mod+G", group: "Navigate", scope: "editor", run: () => openGotoLine() },
@@ -570,7 +634,9 @@ const SHORTCUTS: Shortcut[] = [
   })),
 
   { id: "tools.calc", label: "Open Talos Calc", keys: "Mod+Shift+C", group: "Tools", run: () => void guard(() => openCalcUi()) },
-  { id: "tools.sentinel", label: "Talos Sentinel: security scan", keys: "", group: "Tools", run: () => void guard(openSentinelUi) },
+  { id: "tools.sentinel", label: "Talos Sentinel: security scan", keys: "Alt+Shift+S", group: "Tools", run: () => void guard(openSentinelUi) },
+  { id: "tools.opencode-mini", label: "Open OpenCode assistant", keys: "Alt+Shift+O", group: "Tools", run: () => void guard(() => toggleOpenCodePane(true)) },
+  { id: "tools.database", label: "SQL Workbench: database and spreadsheet", keys: "", group: "Tools", run: () => openSqlWorkbench() },
   {
     id: "tools.calc-selection",
     label: "Evaluate selection in Talos Calc",
@@ -617,6 +683,7 @@ const SHORTCUTS: Shortcut[] = [
 
   { id: "run.file", label: "Run file", keys: "F5", group: "Run", run: () => void guard(runFile) },
   { id: "run.file-editor", label: "Run file from editor", keys: "Mod+Enter", group: "Run", scope: "editor", run: () => void guard(runFile) },
+  { id: "run.build", label: "Build file", keys: "Mod+Shift+B", group: "Run", run: () => void guard(buildFile) },
 
   { id: "help.shortcuts", label: "Keyboard shortcuts", keys: "F1", group: "Help", run: () => openShortcutsDialog() },
   { id: "help.shortcuts-alt", label: "Keyboard shortcuts (alternate)", keys: "Mod+Shift+/", group: "Help", run: () => openShortcutsDialog() },
@@ -674,6 +741,14 @@ paletteCommands.push(
     description: "Type ollama run <model> into the integrated terminal",
     run: () => runOllamaInTerminal(),
   },
+  {
+    id: "tools.opencode-mini",
+    label: "Open OpenCode assistant",
+    category: "Tools",
+    keys: "",
+    description: "OpenCode's web interface in a right-hand pane at this project",
+    run: () => void guard(() => toggleOpenCodePane(true)),
+  },
 );
 
 initCommandPalette(paletteCommands, (error) => say(`Command failed: ${String(error)}`));
@@ -690,6 +765,7 @@ async function ensureTerminal(focus = false): Promise<void> {
     await terminalModule.activateTerminal({
       getCwd: () => getWindowValue("talos.workspace-root"),
       reportError: (error: unknown) => say(`Terminal: ${String(error)}`),
+      insertCode: (text: string) => insertPastedCode(text, "cursor"),
     });
     if (focus) terminalModule.focusTerminal();
   } catch (error) {
@@ -734,6 +810,9 @@ function activeFileGlyph(language: string, fileName: string): string {
   if (lang === "go" || extension === "go") return "GO";
   if (lang === "ruby" || extension === "rb") return "RB";
   if (lang === "php" || extension === "php") return "PHP";
+  if (lang === "r" || extension === "r") return "R";
+  if (lang === "perl" || ["pl", "pm"].includes(extension)) return "PL";
+  if (lang === "lua" || extension === "lua") return "LUA";
   if (lang === "swift" || extension === "swift") return "SW";
   if (lang === "kotlin" || extension === "kt") return "KT";
   if (lang === "shell" || lang === "bash" || ["sh", "zsh", "fish"].includes(extension)) return "SH";
@@ -824,6 +903,7 @@ interface Row {
   severity: "error" | "warning" | "info" | "hint";
   source: string;
   message: string;
+  path?: string | null;
 }
 
 interface WindowContext {
@@ -838,6 +918,10 @@ interface FileSavedNotice {
 }
 
 let problemRows: Row[] = [];
+// Linter rows (per-tab, refreshed on every lint) and run/build rows (from
+// compiler output) merge into problemRows without wiping each other.
+let linterProblemRows: Row[] = [];
+let runProblemRows: Row[] = [];
 let outlineTimer = 0;
 let outlineCache: {
   doc: EditorState["doc"];
@@ -876,6 +960,16 @@ function renderMeter(r: Reading) {
   );
 }
 
+/** True when the path exists and is a directory. A folder must never be
+ *  treated as a document to restore/open ("Is a directory" errors). */
+async function pathIsDirectory(path: string): Promise<boolean> {
+  try {
+    return (await invoke<string | null>("path_kind", { path })) === "directory";
+  } catch {
+    return false;
+  }
+}
+
 async function restoreEditorSession(): Promise<boolean> {
   const raw = getWindowValue("talos.editor-session");
   if (!raw) return false;
@@ -886,6 +980,9 @@ async function restoreEditorSession(): Promise<boolean> {
   }
   const restore = async (saved: DocumentTabSession): Promise<EditorTab | null> => {
     try {
+      // A directory can end up in a saved session (e.g. a folder passed as
+      // the startup argument). Skip it silently instead of erroring.
+      if (saved.path && (await pathIsDirectory(saved.path))) return null;
       let snapshot: Awaited<ReturnType<typeof readFileSnapshot>> = null;
       if (saved.path) snapshot = await readFileSnapshot(saved.path);
       if (saved.path && !snapshot && saved.contents === undefined) {
@@ -915,6 +1012,7 @@ async function restoreEditorSession(): Promise<boolean> {
         anchor: saved.anchor,
         head: saved.head,
         scrollTop: saved.scrollTop,
+        scrollLeft: saved.scrollLeft,
         state,
         savedDoc: dirtyBuffer ? savedState : state.doc,
         revision: snapshot?.revision ?? null,
@@ -945,13 +1043,189 @@ async function restoreEditorSession(): Promise<boolean> {
   const selected = restored[session.activeIndex] ?? restored[0];
   activateEditorTab(selected);
   try {
-    await setLanguage(selected.path ?? selected.suggestedName ?? "");
+    await setLanguage(selected.path ?? selected.suggestedName ?? "", selected);
   } catch (error) {
     // Session restore must not fail because an optional language package is
     // unavailable; the document is already restored as plain text.
     say(`Restored ${fileNameFromPath(selected.path ?? selected.suggestedName ?? "document")} as plain text: ${String(error)}`);
   }
   return true;
+}
+
+// Converts parsed compiler diagnostics into Problems rows for the current
+// document (offsets are only meaningful for the file being edited).
+function parsedToRows(parsed: ParsedDiagnostic[], source: string): Row[] {
+  const doc = view.state.doc;
+  const currentName = currentPath ? fileNameFromPath(currentPath) : null;
+  return parsed.map((diagnostic) => {
+    const sameFile =
+      !diagnostic.path ||
+      !currentPath ||
+      diagnostic.path === currentPath ||
+      (currentName !== null && diagnostic.path.endsWith(`/${currentName}`));
+    let from = 0;
+    let to = 0;
+    if (sameFile && diagnostic.line >= 1 && diagnostic.line <= doc.lines) {
+      const line = doc.line(diagnostic.line);
+      from = Math.min(line.from + Math.max(0, diagnostic.column - 1), line.to);
+      to = from;
+    }
+    return {
+      from,
+      to,
+      line: diagnostic.line,
+      column: diagnostic.column,
+      endLine: diagnostic.line,
+      endColumn: diagnostic.column,
+      severity: diagnostic.severity,
+      source,
+      message: diagnostic.message,
+      path: diagnostic.path,
+    };
+  });
+}
+
+function genericProblemRow(message: string, source: string): Row {
+  return {
+    from: 0,
+    to: 0,
+    line: 1,
+    column: 1,
+    endLine: 1,
+    endColumn: 1,
+    severity: "error",
+    source,
+    message,
+    path: currentPath,
+  };
+}
+
+/** Replaces run/build-sourced problem rows and surfaces them in Problems. */
+function setRunProblemRows(rows: Row[]) {
+  runProblemRows = rows;
+  if (activeTab) activeTab.runProblemRows = rows;
+  problemRows = [...linterProblemRows, ...rows];
+  if (rows.length) {
+    showPanel(true);
+    showTab("problems");
+  }
+  renderProblems();
+  renderMeter(
+    measure(
+      problemRows.map((row) => row.severity),
+      view.state.doc.lines,
+    ),
+  );
+}
+
+// Verified-change ledger: after edits settle, compare the diagnostics
+// snapshot against the tab's baseline and record what the change fixed or
+// introduced (Chronicle `verified_change` + the Impact panel below).
+interface RecentVerification {
+  at: number;
+  path: string;
+  summary: string;
+  fixed: DiagnosticSnapshotRow[];
+  introduced: DiagnosticSnapshotRow[];
+}
+
+const recentVerifications: RecentVerification[] = [];
+let changeVerifyTimer: number | null = null;
+
+function snapshotDiagnosticRows(): DiagnosticSnapshotRow[] {
+  return linterProblemRows.map((row) => ({
+    line: row.line,
+    column: row.column,
+    severity: row.severity,
+    source: row.source,
+    message: row.message,
+  }));
+}
+
+function captureVerifiedBaseline() {
+  if (!activeTab) return;
+  activeTab.verifiedBaseline = makeBaseline(view.state.doc.toString(), snapshotDiagnosticRows(), Date.now());
+}
+
+function scheduleChangeVerification() {
+  if (changeVerifyTimer !== null) window.clearTimeout(changeVerifyTimer);
+  changeVerifyTimer = window.setTimeout(() => {
+    changeVerifyTimer = null;
+    runChangeVerification();
+  }, 1_500);
+}
+
+function runChangeVerification() {
+  const tab = activeTab;
+  if (!tab || tab !== activeTab) return;
+  // A running program's output is about to change the picture; the next
+  // edit (or its completion) re-schedules naturally via doc changes.
+  if (activeRunId || sourceControlBusy) return;
+  const docText = view.state.doc.toString();
+  const rows = snapshotDiagnosticRows();
+  const baseline = tab.verifiedBaseline;
+  if (!baseline) {
+    tab.verifiedBaseline = makeBaseline(docText, rows, Date.now());
+    return;
+  }
+  if (baseline.docHash === hashText(docText.slice(0, 200_000))) return;
+  const delta = computeDelta(baseline.rows, rows);
+  tab.verifiedBaseline = makeBaseline(docText, rows, Date.now());
+  if (!delta.fixed.length && !delta.introduced.length) return;
+
+  const summary = summarizeDelta(delta);
+  const evidence = formatDeltaEvidence(delta);
+  const path = tab.path ?? tab.suggestedName ?? null;
+  recentVerifications.unshift({ at: Date.now(), path: path ?? "Working file", summary, fixed: delta.fixed, introduced: delta.introduced });
+  if (recentVerifications.length > 20) recentVerifications.length = 20;
+  renderChangeImpact();
+  appendDebug(`✓ verified change in ${path ? fileNameFromPath(path) : "working file"}: ${summary}\n`, "dim");
+  void errorChronicle.recordChangeVerification({
+    path,
+    summary,
+    evidence,
+    fixedCount: delta.fixed.length,
+    introducedCount: delta.introduced.length,
+  });
+}
+
+function renderChangeImpact() {
+  const list = $("change-impact-list");
+  if (!list) return;
+  list.textContent = "";
+  if (!recentVerifications.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.innerHTML = "<strong>No verified changes yet</strong><span>Edit code and pause — Talos records which diagnostics the change fixed or introduced, with evidence, in Chronicle.</span>";
+    list.appendChild(empty);
+    return;
+  }
+  const fragment = document.createDocumentFragment();
+  for (const entry of recentVerifications) {
+    const details = document.createElement("details");
+    details.className = "change-entry";
+    const summary = document.createElement("summary");
+    const time = new Date(entry.at).toLocaleTimeString();
+    summary.textContent = `${time} — ${entry.path} — ${entry.summary}`;
+    details.appendChild(summary);
+    const pre = document.createElement("pre");
+    pre.className = "change-evidence";
+    pre.textContent = formatDeltaEvidence({ fixed: entry.fixed, introduced: entry.introduced, unchangedCount: 0 });
+    details.appendChild(pre);
+    fragment.appendChild(details);
+  }
+  list.appendChild(fragment);
+}
+
+function reportRunFailure(stderr: string, stdout: string, source: string, fallbackMessage: string) {
+  const parsed = parseCompilerDiagnostics(`${stderr}\n${stdout}`);
+  if (parsed.length) {
+    setRunProblemRows(parsedToRows(parsed, source));
+    return;
+  }
+  const lastLine =
+    stderr.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).pop() ?? fallbackMessage;
+  setRunProblemRows([genericProblemRow(lastLine, source)]);
 }
 
 function renderProblems(rows = problemRows) {
@@ -978,7 +1252,7 @@ function renderProblems(rows = problemRows) {
   for (const r of visible.slice(0, 300)) {
     const el = document.createElement("div");
     el.className = "row " + r.severity;
-    const path = currentPath ?? suggestedName ?? "Working file";
+    const path = r.path ?? currentPath ?? suggestedName ?? "Working file";
     el.textContent =
       path +
       ":" +
@@ -991,14 +1265,25 @@ function renderProblems(rows = problemRows) {
       r.message;
     el.title = `From line ${r.line}, column ${r.column} to line ${r.endLine}, column ${r.endColumn}`;
     el.addEventListener("click", () => {
-      view.dispatch({
-        selection: {
-          anchor: Math.min(r.from, view.state.doc.length),
-          head: Math.min(r.to, view.state.doc.length),
-        },
-        scrollIntoView: true,
-      });
-      view.focus();
+      const jump = () => {
+        view.dispatch({
+          selection: {
+            anchor: Math.min(r.from, view.state.doc.length),
+            head: Math.min(r.to, view.state.doc.length),
+          },
+          scrollIntoView: true,
+        });
+        view.focus();
+      };
+      // Compiler diagnostics may point at another file in the project.
+      const targetPath = r.path;
+      if (targetPath && currentPath && targetPath !== currentPath) {
+        void openAny(targetPath)
+          .then(jump)
+          .catch(() => say(`Could not open ${fileNameFromPath(targetPath)} for this diagnostic.`));
+      } else {
+        jump();
+      }
     });
     fragment.appendChild(el);
   }
@@ -1250,7 +1535,8 @@ function onDiagnostics(diags: readonly Diagnostic[], doc: Text) {
     };
   });
   rows.sort((a, b) => a.line - b.line);
-  problemRows = rows;
+  linterProblemRows = rows;
+  problemRows = [...rows, ...runProblemRows];
   if (activeTab && activeTab.state.doc === doc) activeTab.problemRows = rows;
   // Rebuilding the problems list is only visible when the panel is open.
   if (!$("panel").classList.contains("hidden") && !$("problems").classList.contains("hidden")) {
@@ -1258,7 +1544,7 @@ function onDiagnostics(diags: readonly Diagnostic[], doc: Text) {
   }
   renderMeter(
     measure(
-      rows.map((x) => x.severity),
+      problemRows.map((x) => x.severity),
       doc.lines
     )
   );
@@ -1277,13 +1563,14 @@ function onDiagnostics(diags: readonly Diagnostic[], doc: Text) {
 }
 
 // ---------- Panel + tabs ----------
-type BottomTab = "problems" | "output" | "terminal" | "build" | "debug";
+type BottomTab = "problems" | "output" | "terminal" | "build" | "debug" | "impact";
 const bottomViews: Record<BottomTab, string> = {
   problems: "problems",
   output: "output",
   terminal: "channel-terminal",
   build: "channel-build",
   debug: "channel-debug",
+  impact: "channel-impact",
 };
 
 function showTab(tab: BottomTab, focus = false) {
@@ -1379,7 +1666,10 @@ function refreshHtmlPreview() {
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   clearPreviewConsole();
   const frame = $("html-preview-frame") as HTMLIFrameElement;
-  frame.srcdoc = injectPreviewBridge(view.state.doc.toString());
+  const isMarkdown = /\.md$/i.test(currentPath ?? suggestedName ?? "");
+  frame.srcdoc = injectPreviewBridge(
+    isMarkdown ? markdownPreviewDocument(view.state.doc.toString()) : view.state.doc.toString(),
+  );
 }
 
 function scheduleHtmlPreviewRefresh() {
@@ -1452,6 +1742,7 @@ function sidePaneSizeKey(id: string): string {
   if (id === "panel") return "talos.panel-size";
   if (id === "pdf-pane") return "talos.pdf-pane-size";
   if (id === "html-preview") return "talos.html-preview-size";
+  if (id === "opencode-pane") return "talos.opencode-pane-size";
   return "talos.side-pane-size";
 }
 
@@ -1500,6 +1791,36 @@ function toggleOutline(force?: boolean) {
   syncSidePane();
   scheduleEditorMeasure();
   if (shouldOpen) renderOutline();
+}
+
+type OpenCodePaneModule = typeof import("./opencode-pane");
+let openCodePaneModule: OpenCodePaneModule | null = null;
+
+/**
+ * Right auxiliary pane embedding OpenCode's own web interface (served by
+ * a backend-managed local `opencode serve`), so the editor keeps full
+ * width and the assistant gets a small, readable chat column.
+ */
+async function toggleOpenCodePane(force?: boolean): Promise<void> {
+  const pane = $("opencode-pane");
+  const shouldOpen = force ?? pane.classList.contains("hidden");
+  pane.classList.toggle("hidden", !shouldOpen);
+  if (shouldOpen) {
+    $("main").dataset.activeSidePane = pane.id;
+    setActiveNav("opencode");
+    syncSidePane();
+    scheduleEditorMeasure();
+    openCodePaneModule ??= await import("./opencode-pane");
+    await openCodePaneModule.openOpenCodePane({
+      cwd: getWindowValue("talos.workspace-root"),
+      reportError: (error) => say(`OpenCode: ${String(error)}`),
+    });
+  } else {
+    if ($("main").dataset.activeSidePane === pane.id) delete $("main").dataset.activeSidePane;
+    setActiveNav("explorer");
+    syncSidePane();
+    scheduleEditorMeasure();
+  }
 }
 
 function installResizeHandle(
@@ -1605,10 +1926,14 @@ const overflowActionIds = [
   "btn-redo",
   "btn-save",
   "btn-saveas",
+  "btn-outline",
+  "btn-pdf",
   "btn-tpl",
   "btn-new-window",
   "btn-window-switcher",
 ];
+// Rail-backed actions (Explorer, Find Files, Extensions, Canvas, Calc) are
+// deliberately not mirrored here; the activity rail is their home.
 
 function closeToolbarOverflow() {
   $("toolbar-overflow-menu").classList.add("hidden");
@@ -1638,6 +1963,19 @@ function cycleUiScale() {
   applyUiScale(next);
 }
 
+function cycleBuiltinTheme() {
+  const index = themeIds.indexOf(activeBuiltinTheme);
+  const next = themeIds[(index + 1) % themeIds.length] ?? DEFAULT_BUILTIN_THEME;
+  applyBuiltinTheme(next);
+}
+
+function cycleEditorFont() {
+  const keys = Object.keys(editorFonts);
+  const select = $("editor-font") as HTMLSelectElement;
+  const index = keys.indexOf(select.value);
+  applyEditorFont(keys[(index + 1) % keys.length] ?? "default");
+}
+
 function refreshToolbarOverflow() {
   const menu = $("toolbar-overflow-menu");
   menu.replaceChildren();
@@ -1649,6 +1987,19 @@ function refreshToolbarOverflow() {
   });
   const scaleSelect = $("ui-scale") as HTMLSelectElement;
   appendOverflowItem(`UI ${Math.round(Number(scaleSelect.value) * 100)}%`, "Cycle interface size", cycleUiScale);
+  const themeSelect = $("theme-select") as HTMLSelectElement;
+  appendOverflowItem(
+    `Theme: ${themeSelect.selectedOptions[0]?.textContent?.trim() || activeBuiltinTheme}`,
+    "Cycle interface theme",
+    cycleBuiltinTheme,
+  );
+  const fontSelect = $("editor-font") as HTMLSelectElement;
+  appendOverflowItem(
+    `Code font: ${fontSelect.selectedOptions[0]?.textContent?.trim() || fontSelect.value}`,
+    "Cycle editor font",
+    cycleEditorFont,
+  );
+  appendOverflowItem("Settings…", "Open Talos settings", openSettingsDialog);
 
   for (const id of overflowActionIds) {
     const source = document.getElementById(id) as HTMLButtonElement | null;
@@ -1821,6 +2172,7 @@ function persistEditorTabs() {
     anchor: tab.state.selection.main.anchor,
     head: tab.state.selection.main.head,
     scrollTop: tab === activeTab ? view.scrollDOM.scrollTop : tab.scrollTop,
+    scrollLeft: tab === activeTab ? view.scrollDOM.scrollLeft : tab.scrollLeft,
     ...(tab.dirty ? { contents: tab.state.doc.toString() } : {}),
   });
   try {
@@ -1978,6 +2330,7 @@ function activateEditorTab(tab: EditorTab | undefined) {
   if (activeTab) {
     activeTab.state = view.state;
     activeTab.scrollTop = view.scrollDOM.scrollTop;
+    activeTab.scrollLeft = view.scrollDOM.scrollLeft;
   }
   activeTab = tab;
   currentPath = tab.path;
@@ -1990,8 +2343,10 @@ function activateEditorTab(tab: EditorTab | undefined) {
   setDiagnosticsLanguage(currentLanguageName);
   const scrollTop = tab.scrollTop;
   view.setState(tab.state);
-  restoreEditorScroll(scrollTop, tab);
-  problemRows = tab.problemRows;
+  restoreEditorScroll(scrollTop, tab.scrollLeft, tab);
+  linterProblemRows = tab.problemRows;
+  runProblemRows = tab.runProblemRows ?? [];
+  problemRows = [...linterProblemRows, ...runProblemRows];
   if (!$("panel").classList.contains("hidden") && !$("problems").classList.contains("hidden")) {
     renderProblems();
   }
@@ -2017,6 +2372,12 @@ function activateEditorTab(tab: EditorTab | undefined) {
   scheduleOutline();
   scheduleHtmlPreviewRefresh();
   scheduleEditorSessionSave();
+  // Session-restored and extensionless tabs reach this branch with no language
+  // yet. Detect from the path, filename, shebang, or content as soon as the tab
+  // becomes visible, so highlighting never depends on a manual selection.
+  if (!tab.languageName && !tab.languageManual && tab.state.doc.length > 0) {
+    void autoDetectLanguageIfNeeded(tab);
+  }
   view.focus();
 }
 
@@ -2030,6 +2391,7 @@ function showNewUntitledTab(name: string | null = null, contents = "") {
     anchor: 0,
     head: 0,
     scrollTop: 0,
+    scrollLeft: 0,
     state,
     savedDoc: null,
     revision: null,
@@ -2039,7 +2401,7 @@ function showNewUntitledTab(name: string | null = null, contents = "") {
   };
   tabRegistry.open(tab);
   activateEditorTab(tab);
-  void setLanguage(name ?? "");
+  void setLanguage(name ?? "", tab);
   void syncLanguageIntelligence(null);
   renderDocumentTabs();
 }
@@ -2053,6 +2415,7 @@ async function openSnapshotInTab(path: string, snapshot: { contents: string; rev
     anchor: 0,
     head: 0,
     scrollTop: 0,
+    scrollLeft: 0,
     state,
     savedDoc: state.doc,
     revision: snapshot.revision,
@@ -2068,7 +2431,7 @@ async function openSnapshotInTab(path: string, snapshot: { contents: string; rev
   activateEditorTab(tab);
   setWindowValue("talos.open-file", path);
   try {
-    await setLanguage(path);
+    await setLanguage(path, tab);
   } catch (error) {
     // The file itself is already open; a missing optional language package
     // must never turn into a failed open.
@@ -2090,6 +2453,7 @@ async function closeEditorTab(tab: EditorTab) {
   if (tab === activeTab) {
     tab.state = view.state;
     tab.scrollTop = view.scrollDOM.scrollTop;
+    tab.scrollLeft = view.scrollDOM.scrollLeft;
   }
   const closingIndex = editorTabs.indexOf(tab);
   if (closingIndex < 0) return;
@@ -2119,48 +2483,128 @@ function switchEditorTab(direction: -1 | 1) {
 }
 
 // ---------- Files ----------
-async function applyLanguageDescription(desc: LanguageDescription | null): Promise<void> {
-  const target = activeTab;
-  if (!target) return;
-  const support = desc ? await desc.load() : [];
-  target.state = target.state.update({
-    effects: langCompartment.reconfigure(support),
-  }).state;
-  target.languageName = desc ? desc.name : "";
-  if (target === activeTab) {
-    // setState() rebuilds the editor view and drops its scroll offset. Saving a
-    // file re-runs this function to load its language, so without preserving
-    // the offset every save would jump the reader back to line 1.
+// Per-tab request tokens keep a slow language load from overwriting a newer
+// automatic detection or an explicit choice made by the user.
+const languageRequests = new WeakMap<EditorTab, number>();
+let languageRequestSeq = 0;
+
+async function applyLanguageDescription(desc: LanguageDescription | null, tab: EditorTab | null = activeTab): Promise<void> {
+  if (!tab) return;
+  const request = ++languageRequestSeq;
+  languageRequests.set(tab, request);
+  // A lazy CodeMirror parser is an optional add-on library: if its chunk fails
+  // to load, degrade to plain text instead of rejecting into file-open,
+  // reload, template, or tab-activation paths. Highlighting must never block
+  // opening a document, and it never participates in Run/Build.
+  let effectiveDesc = desc;
+  let support: Awaited<ReturnType<LanguageDescription["load"]>> | never[] = [];
+  let loadFailed = false;
+  if (desc) {
+    try {
+      support = await desc.load();
+    } catch (error) {
+      loadFailed = true;
+      effectiveDesc = null;
+      support = [];
+      console.warn(`Syntax highlighting unavailable for ${desc.name}; continuing as plain text:`, error);
+    }
+  }
+  if (languageRequests.get(tab) !== request) return;
+  if (loadFailed && tab === activeTab) {
+    say(`Opened ${fileNameFromPath(tab.path ?? tab.suggestedName ?? "document")} as plain text: its syntax highlighting package could not be loaded.`);
+  }
+  tab.languageName = effectiveDesc ? effectiveDesc.name : "";
+  if (tab === activeTab) {
+    // Reconfigure language without replacing editor state so undo/selection
+    // survive automatic detection and manual mode switches.
     const scrollTop = view.scrollDOM.scrollTop;
-    view.setState(target.state);
-    restoreEditorScroll(scrollTop, target);
-    currentLanguageName = target.languageName;
+    const scrollLeft = view.scrollDOM.scrollLeft;
+    view.dispatch({ effects: langCompartment.reconfigure(support) });
+    tab.state = view.state;
+    restoreEditorScroll(scrollTop, scrollLeft, tab);
+    currentLanguageName = tab.languageName;
     setDiagnosticsLanguage(currentLanguageName);
     updateActiveFileStatus();
     whenIdle(() => {
-      if (activeTab === target) forceLinting(view);
+      if (activeTab === tab) forceLinting(view);
     }, 350);
     scheduleOutline();
-    void syncLanguageIntelligence(target.path);
+    void syncLanguageIntelligence(tab.path);
+  } else {
+    tab.state = tab.state.update({
+      effects: langCompartment.reconfigure(support),
+    }).state;
   }
 }
 
-async function setLanguage(fileName: string) {
-  const desc = LanguageDescription.matchFilename(languages, fileNameFromPath(fileName));
-  await applyLanguageDescription(desc ?? null);
-}
-
-async function setLanguageByName(name: string): Promise<boolean> {
+function findLanguageDescription(name: string): LanguageDescription | undefined {
   const query = name.trim().toLowerCase();
-  if (!query) return false;
-  const desc = languages.find((l) =>
+  if (!query) return undefined;
+  return languages.find((l) =>
     l.name.toLowerCase() === query ||
     l.alias.some((a) => a.toLowerCase() === query) ||
     l.extensions.some((e) => e.toLowerCase() === query.replace(/^\./, ""))
   ) ?? languages.find((l) => l.name.toLowerCase().includes(query) || l.alias.some((a) => a.toLowerCase().includes(query)));
+}
+
+async function setLanguageByName(name: string, tab: EditorTab | null = activeTab, manual = false): Promise<boolean> {
+  if (!tab) return false;
+  const desc = findLanguageDescription(name);
   if (!desc) return false;
-  await applyLanguageDescription(desc);
+  if (manual) tab.languageManual = true;
+  await applyLanguageDescription(desc, tab);
   return true;
+}
+
+async function setLanguage(fileName: string, tab: EditorTab | null = activeTab) {
+  if (!tab) return;
+  const text = tab.state.doc.toString();
+  const matched = LanguageDescription.matchFilename(languages, fileNameFromPath(fileName));
+  if (matched) {
+    // `.h` is catalogued as C, but C++ headers are common. Let the content win
+    // when it is clearly C++.
+    const refined = refineLanguageByContent(matched.name, text);
+    if (refined && await setLanguageByName(refined, tab)) return;
+    await applyLanguageDescription(matched, tab);
+    return;
+  }
+  const name = detectLanguageNameFromContent(text);
+  if (name && await setLanguageByName(name, tab)) return;
+  // No detection matched; fall back to plain text.
+  await applyLanguageDescription(null, tab);
+}
+
+let languageDetectTimer: number | null = null;
+function scheduleLanguageDetect(): void {
+  if (languageDetectTimer !== null) window.clearTimeout(languageDetectTimer);
+  languageDetectTimer = window.setTimeout(() => {
+    languageDetectTimer = null;
+    void autoDetectLanguageIfNeeded();
+  }, 350);
+}
+
+async function autoDetectLanguageIfNeeded(tab: EditorTab | null = activeTab): Promise<void> {
+  if (!tab || tab.languageManual) return;
+  if (tab.languageName) return;
+  const text = tab.state.doc.toString();
+  if (!text.trim()) return;
+  try {
+    const source = tab.path ?? tab.suggestedName ?? "";
+    const matched = LanguageDescription.matchFilename(languages, fileNameFromPath(source));
+    if (matched) {
+      const refined = refineLanguageByContent(matched.name, text);
+      if (refined && await setLanguageByName(refined, tab)) return;
+      await applyLanguageDescription(matched, tab);
+      return;
+    }
+    const name = detectLanguageNameFromContent(text);
+    const desc = name ? findLanguageDescription(name) : undefined;
+    // Leave an unrecognised document on plain text without dispatching an
+    // empty reconfigure on every typing pause; a later edit may still match.
+    if (desc) await applyLanguageDescription(desc, tab);
+  } catch (error) {
+    say(`Could not enable syntax highlighting for ${fileNameFromPath(tab.path ?? tab.suggestedName ?? "this document")}: ${String(error)}`);
+  }
 }
 
 function openSetLanguageDialog(): void {
@@ -2168,7 +2612,7 @@ function openSetLanguageDialog(): void {
   const input = $("set-language-input") as HTMLInputElement;
   const status = $("set-language-status");
   input.value = currentLanguageName;
-  status.textContent = "Choose a language for syntax highlighting and local checks.";
+  status.textContent = "Languages are detected automatically. Choose a mode only to override the detected language.";
   if (!dialog.open) dialog.showModal();
   input.focus();
   input.select();
@@ -2305,6 +2749,9 @@ async function saveFile(forceDialog = false) {
   if (path !== currentPath && findDocumentIndex(editorTabs, path) >= 0) {
     throw new Error("That file is already open in another tab. Activate its tab before saving to it.");
   }
+  if (localStorage.getItem("talos.format-on-save") === "true") {
+    await formatCurrentDocument().catch(() => false);
+  }
   const documentAtSave = view.state.doc;
   let expectedRevision =
     path === currentPath
@@ -2355,6 +2802,7 @@ async function saveFile(forceDialog = false) {
         return;
       }
       replaceDocument(result.snapshot.contents, true);
+      if (activeTab) activeTab.verifiedBaseline = undefined;
       currentPath = path;
       if (activeTab) {
         activeTab.path = path;
@@ -2394,12 +2842,182 @@ let activeRunStartedAt = 0;
 let activeRunLanguage = "Program";
 let activeRunUnlisten: RunUnlisten | null = null;
 
-function appendOut(text: string, cls = "") {
+// Output chunks arrive in small pieces from a possibly long-running program;
+// without a bound the panel DOM grows forever. Keep the newest chunks and
+// drop the oldest (the full stream is not retained anywhere else either).
+const MAX_OUTPUT_NODES = 1000;
+
+function appendBounded(el: HTMLElement, text: string, cls = "") {
   const s = document.createElement("span");
   s.className = cls;
   s.textContent = text;
-  $("output").appendChild(s);
-  $("output").scrollTop = $("output").scrollHeight;
+  el.appendChild(s);
+  while (el.childElementCount > MAX_OUTPUT_NODES) {
+    el.firstElementChild?.remove();
+  }
+  el.scrollTop = el.scrollHeight;
+}
+
+function appendOut(text: string, cls = "") {
+  appendBounded($("output"), text, cls);
+}
+
+function appendBuild(text: string, cls = "") {
+  appendBounded($("build-output"), text, cls);
+}
+
+// Debug Console: a structured transcript of run/build sessions (start,
+// interleaved output, exit), separate from the raw Output channel.
+function appendDebug(text: string, cls = "") {
+  appendBounded($("debug-output"), text, cls);
+}
+
+function setDebugStatus(text: string) {
+  $("debug-status").textContent = text;
+}
+
+let activeRunStdout = "";
+let activeRunStderr = "";
+const MAX_RUN_CAPTURE_TEXT = 64_000;
+
+function captureRunText(stream: string, text: string) {
+  if (stream === "stderr") activeRunStderr = `${activeRunStderr}${text}`.slice(-MAX_RUN_CAPTURE_TEXT);
+  else activeRunStdout = `${activeRunStdout}${text}`.slice(-MAX_RUN_CAPTURE_TEXT);
+}
+
+// Autosave (opt-in): after edits settle, save only when the file on disk is
+// still at the revision we last saw — a changed-on-disk file keeps the
+// normal conflict dialog on manual save instead of being stomped.
+let autosaveTimer: number | null = null;
+function scheduleAutosave() {
+  if (localStorage.getItem("talos.autosave") !== "true") return;
+  if (autosaveTimer !== null) window.clearTimeout(autosaveTimer);
+  autosaveTimer = window.setTimeout(async () => {
+    autosaveTimer = null;
+    if (!dirty || activeRunId || sourceControlBusy || !currentPath) return;
+    try {
+      const snapshot = await readFileSnapshot(currentPath);
+      if (snapshot && diskRevision && snapshot.revision !== diskRevision) return;
+      await saveFile();
+    } catch {
+      // Best-effort: manual save remains available and will surface errors.
+    }
+  }, 3_000);
+}
+
+// Minimap: a scaled line-density rendering of the document with a viewport
+// indicator; clicking/dragging scrolls. Redraws are rAF-throttled and happen
+// off the typing path (doc/viewport changes and layout syncs only).
+let minimapFrame = 0;
+function scheduleMinimapDraw() {
+  if (document.documentElement.dataset.minimap === "off") return;
+  if (minimapFrame) return;
+  minimapFrame = window.requestAnimationFrame(() => {
+    minimapFrame = 0;
+    drawMinimap();
+  });
+}
+
+function drawMinimap() {
+  const canvas = $("editor-minimap") as HTMLCanvasElement | null;
+  if (!canvas || document.documentElement.dataset.minimap === "off") return;
+  const host = $("editor");
+  const width = 92;
+  const height = host.clientHeight;
+  if (!height) return;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(width * dpr);
+  canvas.height = Math.round(height * dpr);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  const doc = view.state.doc;
+  const totalLines = Math.max(1, doc.lines);
+  const step = Math.max(1, Math.ceil(totalLines / 1500));
+  ctx.fillStyle = "rgba(148,164,173,0.38)";
+  for (let lineNo = 1; lineNo <= totalLines; lineNo += step) {
+    const line = doc.line(lineNo);
+    const text = line.text;
+    if (!text.trim()) continue;
+    const indent = /^ */.exec(text)?.[0].length ?? 0;
+    const x = 4 + Math.min(24, indent * 2);
+    const w = Math.min(width - x - 10, Math.max(4, text.length * 0.8));
+    const y = ((lineNo - 1) / totalLines) * height;
+    const h = Math.max(1, (height / totalLines) * step);
+    ctx.fillRect(x, y, w, Math.min(h, 3));
+  }
+  const ranges = view.visibleRanges;
+  if (ranges.length) {
+    const topLine = doc.lineAt(ranges[0].from).number;
+    const bottomLine = doc.lineAt(ranges[ranges.length - 1].to).number;
+    const y0 = ((topLine - 1) / totalLines) * height;
+    const y1 = (bottomLine / totalLines) * height;
+    ctx.fillStyle = "rgba(66,199,181,0.06)";
+    ctx.fillRect(0, y0, width, Math.max(2, y1 - y0));
+    ctx.strokeStyle = "rgba(66,199,181,0.28)";
+    ctx.strokeRect(0.5, y0 + 0.5, width - 1, Math.max(2, y1 - y0));
+  }
+}
+
+function initMinimap() {
+  const canvas = $("editor-minimap") as HTMLCanvasElement;
+  document.documentElement.dataset.minimap =
+    // Off unless explicitly enabled in Settings — an always-on strip over
+    // the editor's right edge reads as a translucent box over the text.
+    localStorage.getItem("talos.minimap") === "on" ? "on" : "off";
+  let dragging = false;
+  const scrollToPoint = (clientY: number) => {
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.height) return;
+    const ratio = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+    const scroller = view.scrollDOM;
+    scroller.scrollTop = ratio * Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  };
+  canvas.addEventListener("pointerdown", (event) => {
+    dragging = true;
+    canvas.setPointerCapture(event.pointerId);
+    scrollToPoint(event.clientY);
+  });
+  canvas.addEventListener("pointermove", (event) => {
+    if (dragging) scrollToPoint(event.clientY);
+  });
+  canvas.addEventListener("pointerup", () => {
+    dragging = false;
+  });
+}
+
+function clearBuild() {
+  $("build-output").textContent = "";
+  setBuildStatus("Not started", "");
+}
+
+function setBuildStatus(text: string, tone: "success" | "error" | "") {
+  const status = $("build-status");
+  status.textContent = text;
+  if (tone) status.dataset.tone = tone;
+  else delete status.dataset.tone;
+}
+
+function finishBuild(result: RunResult) {
+  if (result.stdout) appendBuild(result.stdout);
+  if (result.stderr) appendBuild(result.stderr, "err");
+  appendBuild(
+    `\n— ${result.language} build finished with exit code ${result.code}\n`,
+    result.code === 0 ? "ok" : "err"
+  );
+  setBuildStatus(result.code === 0 ? "Build succeeded" : "Build failed", result.code === 0 ? "success" : "error");
+  appendDebug(`— ${result.language} build finished with exit code ${result.code}\n`, result.code === 0 ? "ok" : "err");
+  if (result.code !== 0) {
+    reportRunFailure(result.stderr, result.stdout, "Build", `${result.language} build failed with exit code ${result.code}`);
+    void errorChronicle.recordBuildFailure({
+      language: result.language,
+      path: currentPath ?? breadcrumbPath ?? null,
+      exitCode: result.code,
+      stderr: result.stderr,
+      stdout: result.stdout,
+    });
+  }
 }
 
 function setRunInputVisible(visible: boolean) {
@@ -2419,16 +3037,24 @@ function handleRunEvent(event: RunEvent) {
   if (event.type === "start") {
     activeRunLanguage = event.language;
     errorChronicle.beginRun(event.id, event.language, currentPath ?? breadcrumbPath ?? null);
+    const where = currentPath ?? breadcrumbPath ?? "editor contents";
+    appendDebug(`▶ ${event.language} started — ${where}\n`, "dim");
+    setDebugStatus(`Running ${event.language}…`);
     return;
   }
   if (event.type === "output") {
     errorChronicle.captureRunOutput(event.id, event.stream, event.text);
+    captureRunText(event.stream, event.text);
     appendOut(event.text, event.stream === "stderr" ? "err" : "");
+    appendDebug(event.text, event.stream === "stderr" ? "err" : "");
     return;
   }
   if (event.type === "error") {
     void errorChronicle.failRun(event.id, event.message);
     appendOut(`${event.message}\n`, "err");
+    appendDebug(`${event.message}\n`, "err");
+    setDebugStatus("Run error");
+    reportRunFailure(activeRunStderr, activeRunStdout, "Run", event.message || "Run failed");
     return;
   }
   const ms = Math.round(performance.now() - activeRunStartedAt);
@@ -2436,7 +3062,12 @@ function handleRunEvent(event: RunEvent) {
     `\n— ${activeRunLanguage} finished with exit code ${event.code} in ${ms} ms\n`,
     event.code === 0 ? "ok" : "err"
   );
+  appendDebug(`— ${activeRunLanguage} finished with exit code ${event.code} in ${ms} ms\n`, event.code === 0 ? "ok" : "err");
+  setDebugStatus(event.code === 0 ? "Finished cleanly" : `Exited with code ${event.code}`);
   void errorChronicle.finishRun(event.id, event.code);
+  if (event.code !== 0) {
+    reportRunFailure(activeRunStderr, activeRunStdout, "Run", `Program exited with code ${event.code}`);
+  }
   activeRunId = null;
   setRunInputVisible(false);
   clearActiveRunListener();
@@ -2463,16 +3094,110 @@ function runArguments(): string {
   return value.length <= 4096 && !value.includes("\0") ? value : "";
 }
 
+// Maps a file extension to the run-language id in languages/*.json. Keep this
+// aligned with the bundled configs so an unsaved file can be run from its
+// suggested name and the status label uses the right language.
+const RUN_LANGUAGE_BY_EXTENSION: Record<string, string> = {
+  py: "python",
+  js: "javascript",
+  mjs: "javascript",
+  cjs: "javascript",
+  ts: "typescript",
+  tsx: "typescript",
+  c: "c",
+  cpp: "cpp",
+  cc: "cpp",
+  cxx: "cpp",
+  rs: "rust",
+  go: "go",
+  java: "java",
+  cs: "csharp",
+  sh: "bash",
+  bash: "bash",
+  zsh: "zsh",
+  fish: "fish",
+  php: "php",
+  rb: "ruby",
+  r: "r",
+  sql: "sql",
+  pl: "perl",
+  pm: "perl",
+  lua: "lua",
+  kt: "kotlin",
+  kts: "kotlin",
+  scala: "scala",
+  sc: "scala",
+  groovy: "groovy",
+  clj: "clojure",
+  cljs: "clojure",
+  swift: "swift",
+  dart: "dart",
+  d: "d",
+  nim: "nim",
+  zig: "zig",
+  cr: "crystal",
+  hs: "haskell",
+  ml: "ocaml",
+  mli: "ocaml",
+  fs: "fsharp",
+  fsx: "fsharp",
+  f: "fortran",
+  for: "fortran",
+  f90: "fortran",
+  f95: "fortran",
+  f03: "fortran",
+  f08: "fortran",
+  pas: "pascal",
+  pp: "pascal",
+  cob: "cobol",
+  cbl: "cobol",
+  asm: "assembly",
+  nasm: "assembly",
+  v: "verilog",
+  sv: "verilog",
+  vhd: "vhdl",
+  vhdl: "vhdl",
+  wat: "webassembly",
+  sol: "solidity",
+  vala: "vala",
+  odin: "odin",
+  ha: "hare",
+  jl: "julia",
+  ex: "elixir",
+  exs: "elixir",
+  erl: "erlang",
+  escript: "erlang",
+  tcl: "tcl",
+  rkt: "racket",
+  scm: "scheme",
+  ss: "scheme",
+  m: "octave",
+  pro: "prolog",
+  prolog: "prolog",
+  ps1: "powershell",
+  awk: "awk",
+  raku: "raku",
+  p6: "raku",
+  lisp: "commonlisp",
+  lsp: "commonlisp",
+  cl: "commonlisp",
+  coffee: "coffeescript",
+  nu: "nushell",
+};
+
+function inferLanguageFromExtension(extension: string | undefined): string | null {
+  return extension ? RUN_LANGUAGE_BY_EXTENSION[extension] ?? null : null;
+}
+
 async function runFile() {
   if (sourceControlBusy) return;
   const selectedLanguage = ($("run-language") as HTMLSelectElement).value;
   const fileName = fileNameFromPath(currentPath ?? suggestedName ?? "");
   const extension = fileName.split(".").pop()?.toLowerCase();
   if (extension === "html" || extension === "htm") {
-    showPanel(true);
-    showTab("output");
-    $("output").textContent = "";
-    appendOut("Previewing HTML in Talos. Inline CSS and JavaScript are supported.\n", "dim");
+    // HTML runs in Live Studio instead of the Output channel. Hide the bottom
+    // workspace so Run shows only the preview pane, never the Output panel.
+    showPanel(false);
     previewHtml();
     return;
   }
@@ -2489,23 +3214,12 @@ async function runFile() {
     showTab("output");
     $("output").textContent = "";
     appendOut(
-      `${(extension ?? "This").toUpperCase()} is a data file, not runnable source. Open a .py, .js, .c, .cpp, .rs, .go, .java, .sh, .php, or .rb file, or choose a run language.\n`,
+      `${(extension ?? "This").toUpperCase()} is a data file, not runnable source. Open a source file or choose a run language.\n`,
       "err"
     );
     return;
   }
-  const inferredLanguage =
-    extension === "py" ? "python" :
-    extension === "js" || extension === "mjs" ? "javascript" :
-    extension === "c" ? "c" :
-    extension === "cpp" || extension === "cc" || extension === "cxx" ? "cpp" :
-    extension === "rs" ? "rust" :
-    extension === "go" ? "go" :
-    extension === "java" ? "java" :
-    extension === "sh" || extension === "bash" ? "bash" :
-    extension === "php" ? "php" :
-    extension === "rb" ? "ruby" :
-    null;
+  const inferredLanguage = inferLanguageFromExtension(extension);
   const language =
     selectedLanguage === "auto"
       ? inferredLanguage ?? (fileName ? null : "python")
@@ -2535,12 +3249,30 @@ async function runFile() {
         "\n— " + result.language + " finished with exit code " + result.code + " in " + ms + " ms\n",
         result.code === 0 ? "ok" : "err"
       );
+      appendDebug(`— ${result.language} finished with exit code ${result.code} in ${ms} ms\n`, result.code === 0 ? "ok" : "err");
+      setRunProblemRows([]);
+      if (result.code !== 0) {
+        reportRunFailure(result.stderr, result.stdout, "Run", `Program exited with code ${result.code}`);
+      }
     } catch (e) {
       appendOut("Run failed: " + String(e) + "\n", "err");
+      appendDebug(`— run failed: ${String(e)}\n`, "err");
+      setRunProblemRows([genericProblemRow(String(e), "Run")]);
     }
     return;
   }
+  // Re-Run means restart: terminate the previous process (whole process
+  // group) instead of orphaning it. Its late events are filtered by run id.
+  if (activeRunId) {
+    const previousRunId = activeRunId;
+    activeRunId = null;
+    setRunInputVisible(false);
+    void invoke("run_stop", { id: previousRunId }).catch(() => {});
+  }
   clearActiveRunListener();
+  activeRunStdout = "";
+  activeRunStderr = "";
+  setRunProblemRows([]);
   activeRunId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   activeRunStartedAt = performance.now();
   activeRunLanguage = language ?? "Program";
@@ -2570,6 +3302,70 @@ async function runFile() {
     activeRunId = null;
     setRunInputVisible(false);
     clearActiveRunListener();
+  }
+}
+
+async function buildFile() {
+  if (sourceControlBusy) return;
+  const selectedLanguage = ($("run-language") as HTMLSelectElement).value;
+  const fileName = fileNameFromPath(currentPath ?? suggestedName ?? "");
+  const extension = fileName.split(".").pop()?.toLowerCase();
+  showPanel(true);
+  showTab("build");
+  $("build-output").textContent = "";
+  setBuildStatus("Building…", "");
+  setRunProblemRows([]);
+
+  if (extension === "html" || extension === "htm" || extension === "css") {
+    appendBuild("HTML and CSS have no build step in Talos. Use Preview to render HTML.\n", "dim");
+    setBuildStatus("Nothing to build", "");
+    return;
+  }
+  const dataExtensions = ["json", "jsonc", "xml", "yaml", "yml", "toml", "ini", "md", "txt", "log", "csv"];
+  if (dataExtensions.includes(extension ?? "") && (selectedLanguage === "auto" || !selectedLanguage)) {
+    appendBuild(`${(extension ?? "This").toUpperCase()} is a data file, not buildable source.\n`, "err");
+    setBuildStatus("Nothing to build", "");
+    return;
+  }
+  if (android) {
+    appendBuild(
+      "Build is available in desktop Talos. Termux compiles C, C++, and Java automatically when you Run.\n",
+      "dim"
+    );
+    setBuildStatus("Desktop only", "");
+    return;
+  }
+
+  const inferredLanguage = inferLanguageFromExtension(extension);
+  const language = selectedLanguage === "auto"
+    ? inferredLanguage ?? (fileName ? null : "python")
+    : selectedLanguage;
+  try {
+    if (currentPath) {
+      if (dirty) await saveFile();
+      appendBuild(`Building ${currentPath}...\n`, "dim");
+      finishBuild(await invoke<RunResult>("build_file", { path: currentPath }));
+    } else {
+      appendBuild("Building the current editor contents...\n", "dim");
+      finishBuild(await invoke<RunResult>("build_source", {
+        source: view.state.doc.toString(),
+        languageId: language,
+        fileName: suggestedName ?? null,
+      }));
+    }
+  } catch (e) {
+    appendBuild("Build failed: " + String(e) + "\n", "err");
+    setBuildStatus("Build failed", "error");
+    appendDebug(`— build failed: ${String(e)}\n`, "err");
+    setRunProblemRows([genericProblemRow(String(e), "Build")]);
+    void errorChronicle.recordBuildFailure({
+      language: language ?? "Program",
+      path: currentPath ?? breadcrumbPath ?? null,
+      exitCode: null,
+      message: String(e),
+      stderr: String(e),
+      stdout: null,
+    });
   }
 }
 
@@ -2827,15 +3623,87 @@ async function openDefinitionAt(path: string, position: LspPosition): Promise<vo
   view.focus();
 }
 
-async function formatCurrentDocument(): Promise<void> {
-  if (!lspIsActive()) {
-    say("Formatting is available only when a language server advertises it for this file.");
-    return;
+const FORMATTER_EXTENSION_BY_LANGUAGE: Record<string, string> = {
+  python: "py",
+  javascript: "js",
+  typescript: "ts",
+  rust: "rs",
+  go: "go",
+  c: "c",
+  "c++": "cpp",
+  java: "java",
+  "c#": "cs",
+  shell: "sh",
+  json: "json",
+  css: "css",
+  html: "html",
+  markdown: "md",
+  yaml: "yaml",
+  lua: "lua",
+};
+
+/** Tab expands an Emmet abbreviation before the cursor (HTML/CSS files
+ *  only). Returns false — plain Tab indentation — when there is nothing
+ *  to expand, so code files keep their usual Tab behaviour. */
+function expandEmmetAtCursor(editorView: EditorView): boolean {
+  const filename = (currentPath ?? suggestedName ?? "").toLowerCase();
+  const language = currentLanguageName.trim().toLowerCase();
+  const isMarkup =
+    /\.(html|htm|css|scss|less|vue)$/.test(filename) ||
+    ["html", "css", "scss", "less"].includes(language);
+  if (!isMarkup) return false;
+  const pos = editorView.state.selection.main.head;
+  const before = editorView.state.doc.sliceString(Math.max(0, pos - 200), pos);
+  const found = abbreviationBeforeCursor(before);
+  if (!found) return false;
+  const expanded = expandAbbreviation(found.abbreviation);
+  if (!expanded) return false;
+  const from = pos - found.abbreviation.length;
+  editorView.dispatch({
+    changes: { from, to: pos, insert: expanded },
+    selection: { anchor: from + expanded.length },
+  });
+  return true;
+}
+
+async function formatCurrentDocument(): Promise<boolean> {
+  if (lspIsActive()) {
+    const applied = await lspFormatDocument(view);
+    if (applied) {
+      scheduleLspSync();
+      say("Document formatted by language server.");
+      return true;
+    }
   }
-  const applied = await lspFormatDocument(view);
-  if (applied) {
-    scheduleLspSync();
-    say("Document formatted by language server.");
+  const filename = currentPath ?? suggestedName ?? "";
+  let extension = filename.includes(".") ? filename.split(".").pop()!.toLowerCase() : "";
+  if (!extension) {
+    extension = FORMATTER_EXTENSION_BY_LANGUAGE[currentLanguageName.trim().toLowerCase()] ?? "";
+  }
+  if (!extension) {
+    say("Save the file first so Talos knows which formatter to use.");
+    return false;
+  }
+  try {
+    const text = view.state.doc.toString();
+    const formatted = await invoke<string>("format_document_text", { extension, text });
+    if (formatted === text) {
+      say("Already formatted.");
+      return true;
+    }
+    const selection = view.state.selection.main;
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: formatted },
+      selection: {
+        anchor: Math.min(selection.anchor, formatted.length),
+        head: Math.min(selection.head, formatted.length),
+      },
+    });
+    say("Document formatted.");
+    return true;
+  } catch (error) {
+    say(String(error));
+    return false;
   }
 }
 
@@ -2961,8 +3829,8 @@ async function renameSymbolAtCursor(): Promise<void> {
   }
 }
 
-// Snippet packs are installed from the extension market. They are offered on
-// demand with Ctrl+Space so typing never pays for completion queries.
+// Snippet packs are installed from the extension market and offered while
+// typing alongside LSP, built-in, and document-word candidates.
 function snippetCompletionSource(context: CompletionContext): CompletionResult | null {
   const word = context.matchBefore(/[\w!#$@-]*/);
   if (!word || (word.from === word.to && !context.explicit)) return null;
@@ -2990,14 +3858,33 @@ function snippetCompletionSource(context: CompletionContext): CompletionResult |
 }
 
 async function editorCompletionSource(context: CompletionContext): Promise<CompletionResult | null> {
-  const server = await lspComplete(context);
-  if (server) return server;
-  return snippetCompletionSource(context);
+  const match = context.matchBefore(/[\w$#@!-]*$/);
+  if (!match || (match.from === match.to && !context.explicit)) return null;
+  const prefix = context.state.doc.sliceString(match.from, match.to);
+  const [server] = await Promise.all([lspComplete(context).catch(() => null)]);
+
+  const seen = new Set<string>();
+  const options: Completion[] = [];
+  const add = (candidates: readonly Completion[] | undefined) => {
+    for (const candidate of candidates ?? []) {
+      if (seen.has(candidate.label)) continue;
+      seen.add(candidate.label);
+      options.push(candidate);
+    }
+  };
+  add(server?.options);
+  add(snippetCompletionSource(context)?.options);
+  add(builtinCompletionsFor(currentLanguageName));
+  const windowStart = Math.max(0, context.pos - 12_000);
+  const windowEnd = Math.min(context.state.doc.length, context.pos + 12_000);
+  add(wordCompletionOptions(context.state.doc.sliceString(windowStart, windowEnd), prefix));
+  if (!options.length) return null;
+  return { from: match.from, options, validFor: /^[\w$#@!-]*$/ };
 }
 
 // A trimmed copy of CodeMirror's basicSetup with typing-oriented tuning.
-// Language packages ship completion sources that otherwise run a query for
-// every word typed; completion stays available on demand with Ctrl+Space.
+// Completion activates while typing; Tab accepts the highlighted candidate
+// (see the Prec.highest Tab binding in createEditorState).
 const editorSetup = [
   lineNumbers(),
   highlightActiveLineGutter(),
@@ -3012,7 +3899,7 @@ const editorSetup = [
   bracketMatching(),
   closeBrackets(),
   autocompletion({
-    activateOnTyping: false,
+    activateOnTyping: true,
     override: [editorCompletionSource],
     maxRenderedOptions: 80,
   }),
@@ -3043,6 +3930,15 @@ function createEditorState(doc: string, previous?: EditorState): EditorState {
   return EditorState.create({
     doc,
     extensions: [
+      Prec.highest(keymap.of([
+        {
+          key: "Tab",
+          run: (view) =>
+            completionStatus(view.state) === "active"
+              ? acceptCompletion(view)
+              : expandEmmetAtCursor(view),
+        },
+      ])),
       Prec.highest(keymap.of(editorShortcutBindings())),
       editorSetup,
       themeCompartment.of(previous ? themeCompartment.get(previous) ?? oneDark : oneDark),
@@ -3066,11 +3962,20 @@ function createEditorState(doc: string, previous?: EditorState): EditorState {
           scheduleOutline();
           scheduleHtmlPreviewRefresh();
           scheduleLspSync();
+          scheduleChangeVerification();
+          scheduleAutosave();
+          // Auto-detect language for any tab that still has no mode. This
+          // covers pasted code in a working tab and files with unknown
+          // extensions, while a manual pick sets languageManual and opts out.
+          if (activeTab && !activeTab.languageName && !activeTab.languageManual && u.state.doc.length > 8) {
+            scheduleLanguageDetect();
+          }
         }
         if (u.docChanged || u.selectionSet) {
           scheduleEditorSessionSave();
           scheduleEditorChrome();
         }
+        if (u.viewportChanged) scheduleMinimapDraw();
         if (searchPanelOpen(u.state)) {
           const query = getSearchQuery(u.state);
           const key = `${query.search}\0${query.caseSensitive}\0${query.wholeWord}\0${query.regexp}`;
@@ -3159,6 +4064,7 @@ activeTab = {
   anchor: 0,
   head: 0,
   scrollTop: 0,
+  scrollLeft: 0,
   state: view.state,
   savedDoc,
   revision: null,
@@ -3169,7 +4075,10 @@ activeTab = {
 tabRegistry.open(activeTab);
 renderDocumentTabs();
 view.scrollDOM.addEventListener("scroll", () => {
-  if (activeTab) activeTab.scrollTop = view.scrollDOM.scrollTop;
+  if (activeTab) {
+    activeTab.scrollTop = view.scrollDOM.scrollTop;
+    activeTab.scrollLeft = view.scrollDOM.scrollLeft;
+  }
   scheduleEditorSessionSave();
 }, { passive: true });
 syncHistoryButtons(view.state);
@@ -3254,7 +4163,7 @@ $("set-language-close").addEventListener("click", () => ($("set-language-dialog"
 $("set-language-apply").addEventListener("click", () => {
   const name = ($("set-language-input") as HTMLInputElement).value;
   void (async () => {
-    const ok = await setLanguageByName(name);
+    const ok = await setLanguageByName(name, activeTab, true);
     const status = $("set-language-status");
     if (ok) {
       status.textContent = `Language set to ${currentLanguageName}.`;
@@ -3311,6 +4220,126 @@ $("btn-redo").addEventListener("click", () => {
 $("btn-save").addEventListener("click", () => void guard(() => saveFile()));
 $("btn-saveas").addEventListener("click", () => void guard(() => saveFile(true)));
 $("btn-run").addEventListener("click", () => void guard(runFile));
+$("btn-build").addEventListener("click", () => void guard(buildFile));
+$("btn-build-run").addEventListener("click", () => void guard(buildFile));
+$("btn-build-clear").addEventListener("click", clearBuild);
+$("btn-debug-clear").addEventListener("click", () => {
+  $("debug-output").textContent = "";
+  setDebugStatus("No session yet");
+});
+function openSettingsDialog() {
+  const dialog = $("settings-dialog") as HTMLDialogElement;
+  ($("set-autosave") as HTMLInputElement).checked =
+    localStorage.getItem("talos.autosave") === "true";
+  ($("set-format-on-save") as HTMLInputElement).checked =
+    localStorage.getItem("talos.format-on-save") === "true";
+  ($("set-minimap") as HTMLInputElement).checked =
+    localStorage.getItem("talos.minimap") === "on";
+  ($("set-restore-session") as HTMLInputElement).checked =
+    ($("restore-session-on-startup") as HTMLInputElement).checked;
+  if (!dialog.open) dialog.showModal();
+}
+
+$("settings-close").addEventListener("click", () =>
+  ($("settings-dialog") as HTMLDialogElement).close(),
+);
+$("set-autosave").addEventListener("change", (event) => {
+  localStorage.setItem("talos.autosave", String((event.currentTarget as HTMLInputElement).checked));
+});
+$("set-format-on-save").addEventListener("change", (event) => {
+  localStorage.setItem("talos.format-on-save", String((event.currentTarget as HTMLInputElement).checked));
+});
+$("set-minimap").addEventListener("change", (event) => {
+  const enabled = (event.currentTarget as HTMLInputElement).checked;
+  localStorage.setItem("talos.minimap", enabled ? "on" : "off");
+  document.documentElement.dataset.minimap = enabled ? "on" : "off";
+  scheduleEditorMeasure();
+  if (enabled) scheduleMinimapDraw();
+});
+$("set-restore-session").addEventListener("change", (event) => {
+  const enabled = (event.currentTarget as HTMLInputElement).checked;
+  const header = $("restore-session-on-startup") as HTMLInputElement;
+  header.checked = enabled;
+  header.dispatchEvent(new Event("change"));
+});
+
+let projectCommands: { build?: [string, string[]]; test?: [string, string[]] } = {};
+
+async function refreshProjectButtons() {
+  const root = getWindowValue("talos.workspace-root");
+  projectCommands = {};
+  if (root && !android) {
+    try {
+      const listing = await invoke<{ entries: Array<{ name: string }> }>("list_project_directory", {
+        root,
+        path: root,
+        exclusions: [],
+        showHidden: false,
+        showIgnored: true,
+      });
+      const names = new Set(listing.entries.map((entry) => entry.name));
+      if (names.has("Cargo.toml")) {
+        projectCommands.build = ["cargo", ["build"]];
+        projectCommands.test = ["cargo", ["test"]];
+      } else if (names.has("package.json")) {
+        try {
+          const parsed = JSON.parse(await invoke<string>("read_file", { path: `${root}/package.json` })) as {
+            scripts?: Record<string, string>;
+          };
+          if (parsed.scripts?.build) projectCommands.build = ["npm", ["run", "build"]];
+          if (parsed.scripts?.test) projectCommands.test = ["npm", ["test"]];
+        } catch { /* build/test buttons simply stay hidden */ }
+      } else if (names.has("go.mod")) {
+        projectCommands.build = ["go", ["build", "./..."]];
+        projectCommands.test = ["go", ["test", "./..."]];
+      } else if (names.has("Makefile")) {
+        projectCommands.build = ["make", []];
+        projectCommands.test = ["make", ["test"]];
+      } else if (names.has("pyproject.toml") || names.has("requirements.txt") || names.has("setup.py")) {
+        projectCommands.test = ["python3", ["-m", "pytest", "-q"]];
+      }
+    } catch { /* no workspace listing yet */ }
+  }
+  $("btn-project-build").classList.toggle("hidden", !projectCommands.build);
+  $("btn-project-test").classList.toggle("hidden", !projectCommands.test);
+}
+
+async function runProjectCommand(kind: "build" | "test") {
+  const root = getWindowValue("talos.workspace-root");
+  const command = projectCommands[kind];
+  if (!root || !command) return;
+  showPanel(true);
+  showTab("build");
+  $("build-output").textContent = "";
+  setRunProblemRows([]);
+  const [program, args] = command;
+  appendBuild(`Running ${program} ${args.join(" ")} in ${root}...\n`, "dim");
+  appendDebug(`▶ project ${kind} — ${program} ${args.join(" ")}\n`, "dim");
+  setBuildStatus(`Running ${kind}…`, "");
+  try {
+    const result = await invoke<{ program: string; stdout: string; stderr: string; code: number }>(
+      "run_project_command",
+      { root, program, args },
+    );
+    finishBuild({ stdout: result.stdout, stderr: result.stderr, code: result.code, language: result.program });
+  } catch (error) {
+    appendBuild(`Project ${kind} failed: ${String(error)}\n`, "err");
+    appendDebug(`— project ${kind} failed: ${String(error)}\n`, "err");
+    setBuildStatus("Build failed", "error");
+    setRunProblemRows([genericProblemRow(String(error), "Build")]);
+  }
+}
+
+$("btn-project-build").addEventListener("click", () => void guard(() => runProjectCommand("build")));
+$("btn-project-test").addEventListener("click", () => void guard(() => runProjectCommand("test")));
+document.addEventListener("talos:workspace-change", () => void refreshProjectButtons());
+void refreshProjectButtons();
+
+renderChangeImpact();
+$("btn-impact-clear").addEventListener("click", () => {
+  recentVerifications.length = 0;
+  renderChangeImpact();
+});
 $("btn-run-send").addEventListener("click", sendRunInput);
 $("run-input").addEventListener("keydown", (event) => {
   if (event.key === "Enter") {
@@ -3327,6 +4356,9 @@ $("btn-panel-max").addEventListener("click", () =>
 );
 $("problems-severity").addEventListener("change", () => renderProblems());
 $("btn-error-rules").addEventListener("click", openErrorRulesDialog);
+document.addEventListener("talos:open-sentinel", () => {
+  void guard(openSentinelUi);
+});
 document.addEventListener("talos:error-rules-changed", () => {
   if (activeTab) forceLinting(view);
 });
@@ -3553,12 +4585,19 @@ for (const button of document.querySelectorAll<HTMLElement>("#activity-bar [data
         openObservatory();
         setActiveNav(view);
         break;
+      case "opencode":
+        void guard(() => toggleOpenCodePane());
+        break;
       case "canvas":
         void openCanvasUi();
         setActiveNav(view);
         break;
       case "calc":
         void openCalcUi();
+        setActiveNav(view);
+        break;
+      case "database":
+        openSqlWorkbench();
         setActiveNav(view);
         break;
     }
@@ -3604,6 +4643,7 @@ document.addEventListener("talos:workspace-files-changed", (event) => {
   }
 });
 void listen<FileSavedNotice>("talos://file-saved", (event) => {
+  if (event.payload.owner === getCurrentWindow().label) captureVerifiedBaseline();
   void errorChronicle.linkPendingErrorsToChangedPaths(
     getWindowValue("talos.workspace-root") ?? "",
     [event.payload.path]
@@ -3668,6 +4708,9 @@ void initExtensions({
     view.focus();
   },
 });
+initAiPasteUi({ insert: insertPastedCode });
+initSqlWorkbench();
+initMinimap();
 renderMeter(measure([], 1));
 refreshTitle();
 view.focus();
@@ -3683,6 +4726,8 @@ void isAndroid()
       refreshTitle();
       runButton.textContent = "▶ Run";
       runButton.title = "Run Python, JavaScript, C, C++, or Java locally through Termux.";
+      $("btn-build").classList.add("hidden");
+      $("btn-build-run").classList.add("hidden");
     }
   })
   .catch((e: unknown) => {
@@ -3707,7 +4752,10 @@ async function initializeWindowContext() {
     }
     if (path) {
       try {
-        await openAny(path);
+        // `talos-gui ~/some/folder` opens that folder as the workspace
+        // instead of failing to read it as a file.
+        if (await pathIsDirectory(path)) openWorkspace(path);
+        else await openAny(path);
       } catch (error) {
         say(`Could not restore ${path}: ${String(error)}`);
       }

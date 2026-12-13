@@ -1,0 +1,15 @@
+{
+  "id": "ocaml",
+  "name": "OCaml",
+  "extensions": [
+    ".ml",
+    ".mli"
+  ],
+  "lsp": {
+    "command": "ocamllsp",
+    "args": []
+  },
+  "run": "ocaml {file}",
+  "build": null,
+  "paths": []
+}

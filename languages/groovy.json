@@ -1,0 +1,10 @@
+{
+  "id": "groovy",
+  "name": "Groovy",
+  "extensions": [
+    ".groovy"
+  ],
+  "run": "groovy {file}",
+  "build": "mkdir -p {output}.classes && groovyc -d {output}.classes {file}",
+  "paths": []
+}

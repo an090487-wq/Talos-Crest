@@ -1,0 +1,15 @@
+{
+  "id": "erlang",
+  "name": "Erlang",
+  "extensions": [
+    ".erl",
+    ".escript"
+  ],
+  "lsp": {
+    "command": "erlang_ls",
+    "args": []
+  },
+  "run": "escript {file}",
+  "build": null,
+  "paths": []
+}

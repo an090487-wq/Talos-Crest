@@ -147,8 +147,9 @@
 
 .tc-tab {
   position: relative;
-  min-height: 30px;
-  padding: 4px 12px;
+  min-height: 24px;
+  padding: 3px 9px;
+  font-size: 12px;
   border: 1px solid transparent;
   border-radius: var(--tc-radius-sm);
   background: transparent;
@@ -404,7 +405,7 @@ input:focus-visible,
     "actions actions actions";
   align-items: center;
   column-gap: var(--tc-space-3);
-  row-gap: var(--toolbar-gap, var(--tc-space-2));
+  row-gap: 4px;
   flex-wrap: nowrap;
   /* The action row is a horizontal scroller, but its children still report
    * their full width to the header's scroll area. Clipping here keeps the
@@ -765,8 +766,8 @@ dialog#command-palette.tc-command-dialog {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 28px;
-  padding: 0 12px;
+  min-height: 24px;
+  padding: 0 10px;
   border-bottom: 1px solid var(--tc-border);
   background: var(--tc-bg);
   color: var(--tc-muted);
@@ -810,15 +811,21 @@ dialog#command-palette.tc-command-dialog {
   overflow: hidden;
 }
 
+#channel-build {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .tc-terminal-toolbar {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  gap: var(--tc-space-2);
+  gap: 6px;
   flex: 0 0 auto;
-  min-height: var(--toolbar-height, 38px);
+  min-height: 30px;
   min-width: 0;
-  padding: 5px var(--tc-space-3);
+  padding: 3px 8px;
   overflow-x: auto;
   overflow-y: hidden;
   border-bottom: 1px solid var(--tc-border);
@@ -848,8 +855,8 @@ dialog#command-palette.tc-command-dialog {
 .tc-terminal-status[data-tone="success"] { color: var(--tc-success); }
 
 .tc-terminal-toolbar input {
-  flex: 0 1 150px;
-  width: 150px;
+  flex: 0 1 110px;
+  width: 110px;
   min-width: 84px;
   min-height: 26px;
   padding: 2px 7px;
@@ -858,6 +865,18 @@ dialog#command-palette.tc-command-dialog {
   background: var(--tc-bg);
   color: var(--tc-text);
   font: var(--font-sm, 11px) var(--mono-font);
+}
+
+.tc-terminal-toolbar button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+/* Compact until focused, like the run-args field: the terminal toolbar
+   keeps its width for the working area, not for a model name. */
+.tc-terminal-toolbar input:focus {
+  flex-basis: 190px;
+  width: 190px;
 }
 
 .tc-terminal-view {
@@ -1165,5 +1184,384 @@ dialog#command-palette.tc-command-dialog {
   .tc-tab,
   .tc-menu-item {
     transition: none;
+  }
+}
+
+/* Professional shell declutter.
+   Only primary instruments stay in the top bar: Open, Save, Preview, Run,
+   Build, the run-language picker, search, and window controls. Secondary
+   tools live where they already have a home — the activity rail (Explorer,
+   Find Files, Extensions, Canvas, Calc), keyboard shortcuts (Undo/Redo,
+   Save As, Outline, PDF), the command palette, or the ⋯ menu, which
+   mirrors hidden buttons (see overflowActionIds in main.ts). Appearance
+   selects are replaced by Theme/Code font cycle items in that menu. */
+#btn-quick-open,
+#btn-architecture,
+#btn-outline,
+#btn-pdf,
+#btn-calc,
+#btn-canvas,
+#btn-undo,
+#btn-redo,
+#btn-saveas,
+#btn-ext,
+#btn-tpl {
+  display: none !important;
+}
+
+.tc-header-actions .toolbar-group[aria-label="More tools"],
+.tc-header-actions .toolbar-group[aria-label="Appearance"] {
+  display: none !important;
+}
+
+#btn-toolbar-overflow {
+  display: inline-flex !important;
+}
+
+/* Calmer chrome: hairline separators and the accent strip recede. */
+body header::after {
+  opacity: 0.28;
+}
+
+.tc-header-actions .toolbar-group {
+  border-right-color: transparent;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--line-strong);
+}
+
+/* Run arguments stay one compact field until focused. */
+#run-language {
+  max-width: 168px;
+}
+
+.run-args-input {
+  width: 76px;
+  min-width: 76px;
+  transition: width var(--transition-fast);
+}
+
+.run-args-input:focus {
+  width: 180px;
+}
+
+/* Debug Console transcript (channel-debug) mirrors Output typography. */
+#debug-output {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  margin: 0;
+  padding: 8px 12px;
+  font: 12px/1.6 var(--mono-font);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#debug-output .err {
+  color: var(--danger);
+}
+
+#debug-output .ok {
+  color: var(--success);
+}
+
+#debug-output .dim {
+  color: var(--muted);
+}
+
+.workspace-search-replace {
+  display: flex;
+  gap: 8px;
+  padding: 10px 2px 4px;
+}
+
+.workspace-search-replace input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Minimap sits in layout flow beside the editor (never over its text or
+   scrollbar); the CodeMirror view shrinks to the remaining width. */
+#editor {
+  display: flex;
+}
+
+#editor > .cm-editor {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#editor-minimap {
+  order: 2;
+  flex: 0 0 92px;
+  width: 92px;
+  align-self: stretch;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+  cursor: pointer;
+}
+
+html[data-minimap="off"] #editor-minimap {
+  display: none;
+}
+
+.settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+}
+
+.settings-list label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--font-sm);
+}
+
+.settings-note {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: var(--font-xs);
+}
+
+/* Change Impact channel: verified edit deltas with evidence. */
+.change-impact-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px 12px;
+}
+
+.change-entry {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.change-entry > summary {
+  cursor: pointer;
+  color: var(--text);
+  font-size: var(--font-sm);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.change-evidence {
+  margin: 6px 0 2px;
+  color: var(--muted);
+  font: var(--font-sm) var(--mono-font);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* SQL Workbench: schema browser + query editor + spreadsheet grid. */
+.sql-workbench {
+  width: min(1120px, calc(100vw - 24px));
+  height: min(780px, calc(100dvh - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 0;
+  overflow: hidden;
+  flex-direction: column;
+}
+
+.sql-workbench[open] {
+  display: flex;
+}
+
+.sql-workbench > header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-2);
+}
+
+.sql-db-name {
+  max-width: 320px;
+  overflow: hidden;
+  color: var(--muted);
+  font: var(--font-sm) var(--mono-font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sql-main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.sql-schema-pane {
+  flex: 0 0 230px;
+  min-width: 160px;
+  overflow-y: auto;
+  border-right: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.sql-tables {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+}
+
+.sql-table {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  border-color: transparent;
+  background: transparent;
+  text-align: left;
+}
+
+.sql-table.active {
+  border-color: var(--line);
+  background: var(--surface-raised);
+}
+
+.sql-table-name {
+  overflow: hidden;
+  font: var(--font-sm) var(--mono-font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sql-table-meta {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: var(--font-xs);
+}
+
+.sql-work-pane {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+}
+
+#sql-editor {
+  flex: 0 0 auto;
+  min-height: 84px;
+  max-height: 200px;
+  margin: 10px 12px 0;
+  resize: vertical;
+  font: var(--font-sm) var(--mono-font);
+}
+
+.sql-query-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.sql-status {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--font-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sql-status.err {
+  color: var(--danger);
+}
+
+.sql-grid-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+}
+
+.sql-grid {
+  border-collapse: collapse;
+  width: 100%;
+  font: var(--font-sm) var(--mono-font);
+}
+
+.sql-grid th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line-strong);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.sql-grid td {
+  padding: 2px 6px;
+  border-bottom: 1px solid var(--line);
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sql-grid td.sql-null {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.sql-grid-rowhead {
+  width: 34px;
+  text-align: center;
+}
+
+.sql-cell-input {
+  width: 100%;
+  min-height: 24px;
+  padding: 2px 4px;
+  border-color: transparent;
+  background: transparent;
+  font: inherit;
+}
+
+.sql-cell-input:hover,
+.sql-cell-input:focus {
+  border-color: var(--line-strong);
+  background: var(--bg);
+}
+
+.sql-row-delete {
+  min-height: 22px;
+  padding: 0 6px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+
+.sql-row-delete:hover {
+  color: var(--danger);
+}
+
+.sql-empty {
+  padding: var(--space-4);
+  color: var(--muted);
+  font-size: var(--font-sm);
+  text-align: center;
+}
+
+@media (max-width: 720px) {
+  .sql-main {
+    flex-direction: column;
+  }
+
+  .sql-schema-pane {
+    flex: 0 0 auto;
+    max-height: 150px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
   }
 }

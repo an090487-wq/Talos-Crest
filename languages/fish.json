@@ -1,0 +1,10 @@
+{
+  "id": "fish",
+  "name": "Fish",
+  "extensions": [
+    ".fish"
+  ],
+  "run": "fish {file}",
+  "build": null,
+  "paths": []
+}

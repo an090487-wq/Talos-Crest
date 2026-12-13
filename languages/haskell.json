@@ -1,0 +1,14 @@
+{
+  "id": "haskell",
+  "name": "Haskell",
+  "extensions": [
+    ".hs"
+  ],
+  "lsp": {
+    "command": "haskell-language-server",
+    "args": []
+  },
+  "run": "runghc {file}",
+  "build": "ghc -outputdir {output}.build -o {output} {file}",
+  "paths": []
+}

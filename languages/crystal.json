@@ -1,0 +1,10 @@
+{
+  "id": "crystal",
+  "name": "Crystal",
+  "extensions": [
+    ".cr"
+  ],
+  "run": "crystal run {file}",
+  "build": "crystal build {file} -o {output}",
+  "paths": []
+}

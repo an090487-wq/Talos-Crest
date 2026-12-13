@@ -1,0 +1,14 @@
+{
+  "id": "nim",
+  "name": "Nim",
+  "extensions": [
+    ".nim"
+  ],
+  "lsp": {
+    "command": "nimlsp",
+    "args": []
+  },
+  "run": "nim r {file}",
+  "build": "nim c -o:{output} {file}",
+  "paths": []
+}

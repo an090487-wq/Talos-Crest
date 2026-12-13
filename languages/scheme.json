@@ -1,0 +1,11 @@
+{
+  "id": "scheme",
+  "name": "Scheme",
+  "extensions": [
+    ".scm",
+    ".ss"
+  ],
+  "run": "guile {file}",
+  "build": null,
+  "paths": []
+}

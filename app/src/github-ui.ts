@@ -26,6 +26,8 @@ interface GhItem {
   body?: string | null;
   merged?: boolean;
   draft?: boolean;
+  /** Present on pull requests returned by the issues endpoint. */
+  pull_request?: unknown;
 }
 
 interface GhRepo {
@@ -228,7 +230,11 @@ async function loadItems(): Promise<void> {
     "GET",
     `${repoPath()}/${kind}?state=${query}&per_page=50&sort=updated`,
   );
-  items = Array.isArray(result) ? result : [];
+  // The issues endpoint also returns pull requests; keep the Issues tab to
+  // actual issues (the Pulls tab has its own endpoint).
+  items = (Array.isArray(result) ? result : []).filter(
+    (item) => kind === "pulls" || !item.pull_request,
+  );
   renderList();
   renderDetail();
   setStatus(`Loaded ${items.length} ${kind} from ${owner}/${repo}.`);

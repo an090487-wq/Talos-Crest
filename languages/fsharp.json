@@ -1,0 +1,15 @@
+{
+  "id": "fsharp",
+  "name": "F#",
+  "extensions": [
+    ".fsx",
+    ".fs"
+  ],
+  "lsp": {
+    "command": "fsautocomplete",
+    "args": []
+  },
+  "run": "dotnet fsi {file}",
+  "build": null,
+  "paths": []
+}

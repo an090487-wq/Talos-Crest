@@ -1,0 +1,11 @@
+{
+  "id": "prolog",
+  "name": "Prolog",
+  "extensions": [
+    ".pro",
+    ".prolog"
+  ],
+  "run": "swipl -q {file}",
+  "build": null,
+  "paths": []
+}

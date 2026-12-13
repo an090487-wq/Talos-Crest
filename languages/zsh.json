@@ -1,0 +1,10 @@
+{
+  "id": "zsh",
+  "name": "Zsh",
+  "extensions": [
+    ".zsh"
+  ],
+  "run": "zsh {file}",
+  "build": null,
+  "paths": []
+}

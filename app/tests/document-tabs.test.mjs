@@ -57,6 +57,7 @@ test("tab state retains cursor and scroll positions when switching away and back
     path: "/work/a.ts",
     state: EditorState.create({ doc: "first document" }),
     scrollTop: 140,
+    scrollLeft: 96,
   };
   const second = { path: "/work/b.ts", state: EditorState.create({ doc: "second" }) };
   first.state = first.state.update({ selection: { anchor: 6 } }).state;
@@ -95,6 +96,23 @@ test("closed tabs retain independent CodeMirror history across reopening", () =>
   assert.equal(redo({ state: first.state, dispatch: (transaction) => { first.state = transaction.state; } }), true);
   assert.equal(first.state.doc.toString(), "one edited");
   assert.equal(second.state.doc.toString(), "two");
+});
+
+test("session parser round-trips scrollLeft and tolerates pre-scrollLeft sessions", () => {
+  const session = parseWindowTabsSession(JSON.stringify({
+    version: 1,
+    activeIndex: 1,
+    documents: [
+      { path: "/work/a.ts", suggestedName: null, anchor: 0, head: 0, scrollTop: 40, scrollLeft: 312 },
+      // Written before scrollLeft existed: defaults to the left edge.
+      { path: "/work/b.ts", suggestedName: null, anchor: 0, head: 0, scrollTop: 10 },
+      // Invalid scrollLeft rejects just this tab.
+      { path: "/work/c.ts", suggestedName: null, anchor: 0, head: 0, scrollTop: 0, scrollLeft: -5 },
+    ],
+  }));
+  assert.equal(session.documents.length, 2);
+  assert.equal(session.documents[0].scrollLeft, 312);
+  assert.equal(session.documents[1].scrollLeft, 0);
 });
 
 test("session parser rejects invalid data and removes duplicate file tabs", () => {

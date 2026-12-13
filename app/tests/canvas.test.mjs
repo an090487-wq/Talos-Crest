@@ -509,6 +509,40 @@ test("multi-density export paths add suffixes before the extension", () => {
   assert.equal(exportPathWithScale("no-extension", 2), "no-extension@2x");
 });
 
+test("main-thread fallback enforces the same document caps as the worker", () => {
+  const ui = readFileSync(resolve(appDir, "src/canvas/canvas-ui.ts"), "utf8");
+  // No effectively-unlimited dimension checks remain on the fallback path.
+  assert.doesNotMatch(ui, /MAX_SAFE_INTEGER/);
+  assert.match(ui, /bitmap\.width \* bitmap\.height > MAX_DOCUMENT_PIXELS/);
+  assert.match(ui, /if \(!isValidDocumentSize\(size\)\) throw new Error\("Invalid image dimensions\."\);/);
+});
+
+test("SVG rasterization happens at the requested size, not intrinsic size", () => {
+  const ui = readFileSync(resolve(appDir, "src/canvas/canvas-ui.ts"), "utf8");
+  const fn = ui.slice(ui.indexOf("async function decodeSvgSource"), ui.indexOf("function resetDocument"));
+  assert.match(fn, /image\.width = rasterWidth;/);
+  assert.match(fn, /image\.height = rasterHeight;/);
+  assert.match(fn, /source\?\.close\(\);/);
+});
+
+test("flatten snapshots layer payloads before awaiting bitmap creation", () => {
+  const ui = readFileSync(resolve(appDir, "src/canvas/canvas-ui.ts"), "utf8");
+  const fn = ui.slice(ui.indexOf("async function flatten"), ui.indexOf("async function decodeImage"));
+  assert.match(fn, /const payloads = sourceLayers\.map\(/);
+  assert.match(fn, /opacity: payloads\[index\]\.opacity/);
+  assert.doesNotMatch(fn, /opacity: sourceLayers\[index\]\.opacity/);
+});
+
+test("successful transforms release replaced layer canvases", () => {
+  const ui = readFileSync(resolve(appDir, "src/canvas/canvas-ui.ts"), "utf8");
+  assert.match(ui, /layer\.canvas\.width = 0;\s*\n\s*layer\.canvas\.height = 0;\s*\n\s*\}\s*\n\s*layers = nextLayers;/);
+});
+
+test("dead isCanvasImagePath export is gone (main uses isImagePath from image-core)", () => {
+  const ui = readFileSync(resolve(appDir, "src/canvas/canvas-ui.ts"), "utf8");
+  assert.doesNotMatch(ui, /isCanvasImagePath/);
+});
+
 test("Canvas optimization controls and worker requests are wired", () => {
   const ui = readFileSync(resolve(appDir, "src/canvas/canvas-ui.ts"), "utf8");
   const worker = readFileSync(resolve(appDir, "src/canvas/image-worker.ts"), "utf8");

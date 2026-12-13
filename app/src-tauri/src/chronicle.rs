@@ -7,7 +7,7 @@
 use std::{
     collections::HashMap,
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         Mutex, OnceLock,
@@ -21,11 +21,12 @@ use tauri::{AppHandle, Emitter};
 
 use crate::workspace::{WorkspacePolicy, WorkspacePolicyOptions};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const MIGRATIONS: &[(i64, &str, &str)] = &[
     (1, "initial_schema", INITIAL_SCHEMA),
     (2, "index_generation_and_search_paths", SECOND_SCHEMA),
+    (3, "observation_titles_and_dedup", THIRD_SCHEMA),
 ];
 
 const INITIAL_SCHEMA: &str = r#"
@@ -220,6 +221,37 @@ CREATE VIRTUAL TABLE search_docs USING fts5(
 );
 "#;
 
+/// Collapse exact-duplicate error memories (kept: newest per
+/// kind/predicate/value/source_path) and give observation search rows
+/// human-readable titles instead of bare predicate names.
+const THIRD_SCHEMA: &str = r#"
+DELETE FROM search_docs
+WHERE kind = 'observation'
+  AND entity_id IN (
+    SELECT 'observation:' || id FROM observations
+    WHERE kind = 'error_memory'
+      AND id NOT IN (
+        SELECT MAX(id) FROM observations WHERE kind = 'error_memory'
+        GROUP BY predicate, value, source_path
+      )
+  );
+DELETE FROM observations
+WHERE kind = 'error_memory'
+  AND id NOT IN (
+    SELECT MAX(id) FROM observations WHERE kind = 'error_memory'
+    GROUP BY predicate, value, source_path
+  );
+UPDATE search_docs
+SET title = CASE
+      WHEN observations.source_path IS NOT NULL
+        THEN observations.predicate || ' — ' || observations.source_path
+      ELSE substr(replace(observations.value, char(10), ' '), 1, 160)
+    END
+FROM observations
+WHERE search_docs.kind = 'observation'
+  AND search_docs.entity_id = 'observation:' || observations.id;
+"#;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChronicleSettings {
@@ -233,7 +265,6 @@ pub struct ChronicleSettings {
     pub max_total_bytes: u64,
     pub max_files: u64,
     pub max_evidence_chars: u64,
-    pub store_unsaved_content: bool,
     pub exclude_patterns: Vec<String>,
 }
 
@@ -250,7 +281,6 @@ impl Default for ChronicleSettings {
             max_total_bytes: 16 * 1024 * 1024,
             max_files: 8_000,
             max_evidence_chars: 512,
-            store_unsaved_content: false,
             exclude_patterns: default_exclude_patterns(),
         }
     }
@@ -261,11 +291,11 @@ impl ChronicleSettings {
         if self.max_file_bytes == 0 || self.max_file_bytes > 64 * 1024 * 1024 {
             return Err("maxFileBytes must be between 1 and 67108864".to_string());
         }
-        if self.max_total_bytes == 0 || self.max_total_bytes > 2 * 1024 * 1024 * 1024 {
-            return Err("maxTotalBytes must be between 1 and 2147483648".to_string());
+        if self.max_total_bytes == 0 || self.max_total_bytes > 256 * 1024 * 1024 {
+            return Err("maxTotalBytes must be between 1 and 268435456".to_string());
         }
-        if self.max_files == 0 || self.max_files > 1_000_000 {
-            return Err("maxFiles must be between 1 and 1000000".to_string());
+        if self.max_files == 0 || self.max_files > 100_000 {
+            return Err("maxFiles must be between 1 and 100000".to_string());
         }
         if self.max_evidence_chars == 0 || self.max_evidence_chars > 8_192 {
             return Err("maxEvidenceChars must be between 1 and 8192".to_string());
@@ -302,7 +332,6 @@ pub struct ChronicleStatus {
     pub last_indexed_at: Option<i64>,
     pub observations: i64,
     pub events: i64,
-    pub relations: i64,
     pub decisions: i64,
     pub settings: ChronicleSettings,
 }
@@ -408,6 +437,10 @@ pub struct ChronicleObservation {
     pub evidence: Option<ChronicleEvidence>,
 }
 
+// Retained store-level API (tested) with no Tauri command: decisions are
+// created by the indexer from @decision markers; this input type remains
+// for the store tests and a future write surface.
+#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChronicleDecisionInput {
@@ -450,6 +483,7 @@ pub struct ChronicleObservationInput {
     pub evidence: Option<String>,
 }
 
+#[allow(dead_code)]
 fn default_decision_status() -> String {
     "accepted".to_string()
 }
@@ -470,6 +504,7 @@ fn default_user_source() -> String {
     "user".to_string()
 }
 
+#[allow(dead_code)]
 impl ChronicleDecisionInput {
     fn validate(&self) -> Result<(), String> {
         require_text("title", &self.title, 200)?;
@@ -477,7 +512,7 @@ impl ChronicleDecisionInput {
         validate_optional_text("context", self.context.as_deref(), 20_000)?;
         validate_optional_text("consequences", self.consequences.as_deref(), 20_000)?;
         validate_optional_text("evidence", self.evidence.as_deref(), 20_000)?;
-        validate_optional_text("sourcePath", self.source_path.as_deref(), 1_024)?;
+        validate_source_path(self.source_path.as_deref())?;
         validate_decision_status(&self.status)?;
         if let Some(id) = self.supersedes_id
             && id <= 0
@@ -496,7 +531,7 @@ impl ChronicleObservationInput {
         require_text("value", &self.value, 20_000)?;
         require_text("sourceKind", &self.source_kind, 100)?;
         validate_optional_text("evidence", self.evidence.as_deref(), 20_000)?;
-        validate_optional_text("sourcePath", self.source_path.as_deref(), 1_024)?;
+        validate_source_path(self.source_path.as_deref())?;
         validate_observation_status(&self.status)?;
         validate_line(self.line)?;
         if !self.confidence.is_finite() || !(0.0..=1.0).contains(&self.confidence) {
@@ -541,6 +576,16 @@ impl ChronicleStore {
 
         configure_connection(&conn)?;
         migrate(&mut conn)?;
+        // The database holds excerpts and error observations: owner-only
+        // files and directory, matching the GitHub token store's posture.
+        restrict_permissions(data_dir, 0o700);
+        restrict_permissions(&database_path, 0o600);
+        for suffix in ["-wal", "-shm"] {
+            restrict_permissions(
+                &data_dir.join(format!("{project_id}.sqlite{suffix}")),
+                0o600,
+            );
+        }
 
         let store = Self {
             conn,
@@ -598,7 +643,6 @@ impl ChronicleStore {
             last_indexed_at,
             observations: self.table_count("observations")?,
             events: self.table_count("events")?,
-            relations: self.table_count("relations")?,
             decisions: self.table_count("decisions")?,
             settings: self.settings()?,
         })
@@ -638,7 +682,6 @@ impl ChronicleStore {
         let sql = match table {
             "observations" => "SELECT COUNT(*) FROM observations WHERE project_id = ?1",
             "events" => "SELECT COUNT(*) FROM events WHERE project_id = ?1",
-            "relations" => "SELECT COUNT(*) FROM relations WHERE project_id = ?1",
             "decisions" => "SELECT COUNT(*) FROM decisions WHERE project_id = ?1",
             _ => return Err(format!("unknown Chronicle count table: {table}")),
         };
@@ -709,7 +752,7 @@ impl ChronicleStore {
                     0.0 AS score,
                     substr(body, 1, 500) AS snippet
              FROM search_docs
-             WHERE project_id = ?1
+             WHERE project_id = ?1 AND kind != 'file'
              ORDER BY created_at DESC
              LIMIT ?2"
         };
@@ -762,7 +805,7 @@ impl ChronicleStore {
             .prepare(
                 "SELECT id, kind, summary, details, source_kind, source_path, created_at
                  FROM events
-                 WHERE project_id = ?1
+                 WHERE project_id = ?1 AND kind != 'index_completed'
                  ORDER BY created_at DESC, id DESC
                  LIMIT ?2",
             )
@@ -820,6 +863,7 @@ impl ChronicleStore {
         Ok(decisions)
     }
 
+    #[allow(dead_code)]
     pub fn record_decision(
         &mut self,
         input: ChronicleDecisionInput,
@@ -858,6 +902,19 @@ impl ChronicleStore {
             max_evidence_chars,
         )?;
 
+        // Decisions are stored text like observations are: redact sensitive
+        // lines at rest, not only in the FTS copy, so they cannot resurface
+        // unredacted through the decisions list or timeline.
+        let title = redact_text(&input.title, 200);
+        let context = input
+            .context
+            .as_deref()
+            .map(|value| redact_text(value, 20_000));
+        let decision_text = redact_text(&input.decision, 20_000);
+        let consequences = input
+            .consequences
+            .as_deref()
+            .map(|value| redact_text(value, 20_000));
         tx.execute(
             "INSERT INTO decisions(
                  project_id, title, context, decision, consequences, status,
@@ -865,13 +922,10 @@ impl ChronicleStore {
              ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
             params![
                 self.project_id,
-                bounded(&input.title, 200),
-                input.context.as_deref().map(|value| bounded(value, 20_000)),
-                bounded(&input.decision, 20_000),
-                input
-                    .consequences
-                    .as_deref()
-                    .map(|value| bounded(value, 20_000)),
+                title.as_str(),
+                context.as_deref(),
+                decision_text.as_str(),
+                consequences.as_deref(),
                 input.status,
                 input.supersedes_id,
                 evidence_id,
@@ -888,7 +942,7 @@ impl ChronicleStore {
              ) VALUES(?1, 'decision_recorded', ?2, ?3, 'user', ?4, ?5, ?6)",
             params![
                 self.project_id,
-                format!("Recorded decision: {}", bounded(&input.title, 160)),
+                format!("Recorded decision: {}", redact_text(&title, 160)),
                 format!(
                     "{{\"decisionId\":{decision_id},\"status\":{:?}}}",
                     input.status.as_str()
@@ -904,9 +958,9 @@ impl ChronicleStore {
         .map_err(|e| format!("could not record decision timeline event: {e}"))?;
 
         let body = [
-            input.context.as_deref(),
-            Some(input.decision.as_str()),
-            input.consequences.as_deref(),
+            context.as_deref(),
+            Some(decision_text.as_str()),
+            consequences.as_deref(),
         ]
         .into_iter()
         .flatten()
@@ -926,7 +980,7 @@ impl ChronicleStore {
                     .source_path
                     .as_deref()
                     .map(|value| bounded(value, 1_024)),
-                bounded(&input.title, 500),
+                bounded(&title, 500),
                 bounded(&body, 20_000),
                 evidence_id,
                 time
@@ -950,6 +1004,38 @@ impl ChronicleStore {
         // sensitive line cannot resurface through search snippets.
         let (value, _value_redacted) = redact_excerpt(&input.value, 20_000);
         let time = now_ms();
+        // Exact-duplicate error memories collapse onto the existing row
+        // (bumping updated_at) instead of accumulating one copy per app
+        // session or bridge-TTL expiry.
+        if input.kind == "error_memory" {
+            let existing_id = self
+                .conn
+                .query_row(
+                    "SELECT id FROM observations
+                     WHERE project_id = ?1 AND kind = ?2 AND predicate = ?3 AND value = ?4
+                       AND source_path IS ?5
+                     ORDER BY id DESC LIMIT 1",
+                    params![
+                        self.project_id,
+                        bounded(&input.kind, 100),
+                        bounded(&input.predicate, 200),
+                        bounded(&value, 20_000),
+                        input.source_path.as_deref().map(|v| bounded(v, 1_024)),
+                    ],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()
+                .map_err(|e| format!("could not check Chronicle observation dedup: {e}"))?;
+            if let Some(existing_id) = existing_id {
+                self.conn
+                    .execute(
+                        "UPDATE observations SET updated_at = ?1 WHERE id = ?2",
+                        params![time, existing_id],
+                    )
+                    .map_err(|e| format!("could not touch Chronicle observation: {e}"))?;
+                return self.observation_by_id(existing_id);
+            }
+        }
         let tx = self
             .conn
             .transaction()
@@ -1013,6 +1099,16 @@ impl ChronicleStore {
         )
         .map_err(|e| format!("could not record observation timeline event: {e}"))?;
 
+        // Human-readable search title: the bare predicate ("run_error")
+        // told the user nothing; path or message text does.
+        let search_title = match input.source_path.as_deref() {
+            Some(path) => format!(
+                "{} — {}",
+                bounded(&input.predicate, 120),
+                bounded(path, 300)
+            ),
+            None => bounded(&value.replace('\n', " "), 160),
+        };
         tx.execute(
             "INSERT INTO search_docs(
                  project_id, kind, entity_id, source_path, title, body, evidence_id, created_at
@@ -1024,7 +1120,7 @@ impl ChronicleStore {
                     .source_path
                     .as_deref()
                     .map(|value| bounded(value, 1_024)),
-                bounded(&input.predicate, 500),
+                bounded(&search_title, 600),
                 bounded(&value, 20_000),
                 evidence_id,
                 time
@@ -1037,6 +1133,7 @@ impl ChronicleStore {
         self.observation_by_id(observation_id)
     }
 
+    #[allow(dead_code)]
     pub fn set_decision_status(
         &mut self,
         id: i64,
@@ -1143,6 +1240,7 @@ impl ChronicleStore {
         self.decision_by_id(id)
     }
 
+    #[allow(dead_code)]
     fn decision_by_id(&self, id: i64) -> Result<ChronicleDecision, String> {
         let mut decision = self
             .conn
@@ -1285,16 +1383,6 @@ pub(crate) async fn chronicle_status(root: String) -> Result<ChronicleStatus, St
 }
 
 #[tauri::command]
-pub(crate) async fn chronicle_settings(root: String) -> Result<ChronicleSettings, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let store = ChronicleStore::open_for_root(Path::new(&root))?;
-        store.settings()
-    })
-    .await
-    .map_err(|error| blocking_task_error("settings", error))?
-}
-
-#[tauri::command]
 pub(crate) async fn chronicle_set_settings(
     root: String,
     settings: ChronicleSettings,
@@ -1386,19 +1474,6 @@ pub(crate) async fn chronicle_decisions(
 }
 
 #[tauri::command]
-pub(crate) async fn chronicle_record_decision(
-    root: String,
-    input: ChronicleDecisionInput,
-) -> Result<ChronicleDecision, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut store = ChronicleStore::open_for_root(Path::new(&root))?;
-        store.record_decision(input)
-    })
-    .await
-    .map_err(|error| blocking_task_error("record decision", error))?
-}
-
-#[tauri::command]
 pub(crate) async fn chronicle_observe(
     root: String,
     input: ChronicleObservationInput,
@@ -1409,21 +1484,6 @@ pub(crate) async fn chronicle_observe(
     })
     .await
     .map_err(|error| blocking_task_error("observe", error))?
-}
-
-#[tauri::command]
-pub(crate) async fn chronicle_set_decision_status(
-    root: String,
-    id: i64,
-    status: String,
-    supersedes_id: Option<i64>,
-) -> Result<ChronicleDecision, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut store = ChronicleStore::open_for_root(Path::new(&root))?;
-        store.set_decision_status(id, status, supersedes_id)
-    })
-    .await
-    .map_err(|error| blocking_task_error("set decision status", error))?
 }
 
 pub fn chronicle_dir() -> Result<PathBuf, String> {
@@ -2037,7 +2097,7 @@ fn index_project_in(
         Some("collecting project files".to_string()),
     );
 
-    let files = collect_files(root, &policy, &settings, is_current)?;
+    let (files, index_truncated) = collect_files(root, &policy, &settings, is_current)?;
     let mut counters = IndexCounters::default();
 
     {
@@ -2217,6 +2277,10 @@ fn index_project_in(
         }
     }
 
+    // When the file cap truncated collection, files past the cap were simply
+    // not seen this run — pruning them as "deleted" would silently drop
+    // their index every run. Skip stale pruning entirely in that case.
+    if !index_truncated {
     tx.execute(
         "DELETE FROM index_state WHERE project_id = ?1 AND last_seen_generation = 0",
         params![project_id],
@@ -2234,10 +2298,63 @@ fn index_project_in(
         params![project_id],
     )
     .map_err(|e| format!("could not prune stale Chronicle search rows: {e}"))?;
+    // Scan-derived evidence, observations, and auto decisions for files that
+    // vanished (or became ignored) must not outlive their index rows forever.
+    // User-sourced rows (source_kind != 'scan') are deliberately preserved.
+    tx.execute(
+        "DELETE FROM search_docs
+         WHERE project_id = ?1 AND kind = 'decision'
+           AND entity_id IN (
+               SELECT 'decision:' || decisions.id FROM decisions
+               JOIN evidence ON evidence.id = decisions.evidence_id
+               WHERE decisions.project_id = ?1
+                 AND evidence.source_kind = 'scan'
+                 AND evidence.source_path NOT IN (
+                     SELECT path FROM index_state WHERE project_id = ?1
+                 )
+           )",
+        params![project_id],
+    )
+    .map_err(|e| format!("could not prune stale Chronicle decision search rows: {e}"))?;
+    tx.execute(
+        "DELETE FROM decisions
+         WHERE project_id = ?1
+           AND evidence_id IN (
+               SELECT id FROM evidence
+               WHERE project_id = ?1 AND source_kind = 'scan'
+                 AND source_path NOT IN (
+                     SELECT path FROM index_state WHERE project_id = ?1
+                 )
+           )",
+        params![project_id],
+    )
+    .map_err(|e| format!("could not prune stale Chronicle decisions: {e}"))?;
+    tx.execute(
+        "DELETE FROM observations
+         WHERE project_id = ?1 AND source_kind = 'scan'
+           AND source_path NOT IN (
+               SELECT path FROM index_state WHERE project_id = ?1
+           )",
+        params![project_id],
+    )
+    .map_err(|e| format!("could not prune stale Chronicle observations: {e}"))?;
+    tx.execute(
+        "DELETE FROM evidence
+         WHERE project_id = ?1 AND source_kind = 'scan'
+           AND source_path NOT IN (
+               SELECT path FROM index_state WHERE project_id = ?1
+           )",
+        params![project_id],
+    )
+    .map_err(|e| format!("could not prune stale Chronicle evidence: {e}"))?;
+    }
     tx.commit()
         .map_err(|e| format!("could not commit Chronicle index: {e}"))?;
 
-    store
+    // No-op re-indexes (watcher refreshes where nothing changed) are not
+    // recorded: they flood the timeline with "Indexed 0 files" entries.
+    if counters.indexed > 0 || index_truncated {
+        store
         .conn
         .execute(
             "INSERT INTO events(project_id, kind, summary, details, source_kind, created_at)
@@ -2245,18 +2362,26 @@ fn index_project_in(
             params![
                 project_id,
                 format!(
-                    "Indexed {} files, {} unchanged, {} skipped",
-                    counters.indexed, counters.unchanged, counters.skipped
+                    "Indexed {} files, {} unchanged, {} skipped{}",
+                    counters.indexed,
+                    counters.unchanged,
+                    counters.skipped,
+                    if index_truncated {
+                        " (file limit reached; remaining files not indexed this run)"
+                    } else {
+                        ""
+                    }
                 ),
                 format!(
-                    "{{\"scanned\":{},\"indexed\":{},\"unchanged\":{},\"skipped\":{},\"bytes\":{}}}",
+                    "{{\"scanned\":{},\"indexed\":{},\"unchanged\":{},\"skipped\":{},\"bytes\":{},\"truncated\":{}}}",
                     counters.scanned, counters.indexed, counters.unchanged, counters.skipped,
-                    counters.bytes
+                    counters.bytes, index_truncated
                 ),
                 now_ms()
             ],
         )
         .map_err(|e| format!("could not record Chronicle index event: {e}"))?;
+    }
 
     report(&counters, "done", None);
     store.status()
@@ -2267,7 +2392,7 @@ fn collect_files(
     policy: &WorkspacePolicy,
     settings: &ChronicleSettings,
     is_current: &dyn Fn() -> bool,
-) -> Result<Vec<FileCandidate>, String> {
+) -> Result<(Vec<FileCandidate>, bool), String> {
     let mut stack = vec![root.to_path_buf()];
     let mut files = Vec::new();
     let mut directories = 0u64;
@@ -2343,13 +2468,13 @@ fn collect_files(
                     rel_path: relative.to_string_lossy().into_owned(),
                 });
                 if files.len() >= settings.max_files as usize {
-                    return Ok(files);
+                    return Ok((files, true));
                 }
             }
         }
     }
 
-    Ok(files)
+    Ok((files, false))
 }
 
 fn persist_file(
@@ -2362,6 +2487,31 @@ fn persist_file(
     modified: Option<i64>,
     facts: &[ExtractedFact],
 ) -> Result<(), String> {
+    // Replace scan-derived decisions for this path too (they link to scan
+    // evidence below, so delete them before the evidence rows go). User
+    // decisions cite 'user' evidence and are never touched here.
+    tx.execute(
+        "DELETE FROM search_docs
+         WHERE project_id = ?1 AND kind = 'decision'
+           AND entity_id IN (
+               SELECT 'decision:' || decisions.id FROM decisions
+               JOIN evidence ON evidence.id = decisions.evidence_id
+               WHERE decisions.project_id = ?1
+                 AND evidence.source_kind = 'scan' AND evidence.source_path = ?2
+           )",
+        params![project_id, relative],
+    )
+    .map_err(|e| format!("could not replace Chronicle decision search rows for {relative}: {e}"))?;
+    tx.execute(
+        "DELETE FROM decisions
+         WHERE project_id = ?1
+           AND evidence_id IN (
+               SELECT id FROM evidence
+               WHERE project_id = ?1 AND source_kind = 'scan' AND source_path = ?2
+           )",
+        params![project_id, relative],
+    )
+    .map_err(|e| format!("could not replace Chronicle decisions for {relative}: {e}"))?;
     tx.execute(
         "DELETE FROM observations
          WHERE project_id = ?1 AND source_kind = 'scan' AND source_path = ?2",
@@ -2418,6 +2568,45 @@ fn persist_file(
             ],
         )
         .map_err(|e| format!("could not store Chronicle observation for {relative}: {e}"))?;
+
+        // `@decision` / ADR markers also become real decision rows (status
+        // proposed), so the Decisions view reflects what the code declares.
+        // They are replaced per-file above and pruned with their scan
+        // evidence; user-recorded decisions are unaffected.
+        if fact.predicate == "decision_marker" {
+            let decision_title = format!("Decision at {relative}:{}", fact.line);
+            let decision_body = redact_text(&fact.value, 20_000);
+            tx.execute(
+                "INSERT INTO decisions(
+                     project_id, title, context, decision, consequences, status,
+                     supersedes_id, evidence_id, created_at, updated_at
+                 ) VALUES(?1, ?2, NULL, ?3, NULL, 'proposed', NULL, ?4, ?5, ?5)",
+                params![
+                    project_id,
+                    decision_title,
+                    decision_body.as_str(),
+                    evidence_id,
+                    time
+                ],
+            )
+            .map_err(|e| format!("could not store Chronicle decision for {relative}: {e}"))?;
+            let decision_id = tx.last_insert_rowid();
+            tx.execute(
+                "INSERT INTO search_docs(
+                     project_id, kind, entity_id, source_path, title, body, evidence_id, created_at
+                 ) VALUES(?1, 'decision', ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    project_id,
+                    format!("decision:{decision_id}"),
+                    relative,
+                    format!("Decision at {relative}:{}", fact.line),
+                    decision_body.as_str(),
+                    evidence_id,
+                    time
+                ],
+            )
+            .map_err(|e| format!("could not index Chronicle decision for {relative}: {e}"))?;
+        }
     }
 
     let body = facts
@@ -2636,6 +2825,52 @@ fn symbol_name(line: &str, language: &str) -> Option<String> {
     None
 }
 
+/// Line-wise redaction for multi-line user text (decisions): only sensitive
+/// lines are replaced, the rest is preserved (bounded overall).
+fn redact_text(value: &str, max_chars: usize) -> String {
+    let redacted = value
+        .lines()
+        .map(|line| redact_excerpt(line, max_chars).0)
+        .collect::<Vec<_>>()
+        .join("\n");
+    bounded(&redacted, max_chars)
+}
+
+/// Source paths stored in Chronicle are project-relative identifiers, never
+/// filesystem authority: reject absolutes, parent traversal, and separators
+/// the frontend never emits.
+fn validate_source_path(value: Option<&str>) -> Result<(), String> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    validate_optional_text("sourcePath", Some(value), 1_024)?;
+    let path = Path::new(value);
+    if value.contains('\\') || path.is_absolute() {
+        return Err("sourcePath must be a project-relative path".to_string());
+    }
+    if path.components().any(|component| {
+        matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
+        return Err("sourcePath must be a project-relative path".to_string());
+    }
+    Ok(())
+}
+
+fn restrict_permissions(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+    }
+}
+
 fn redact_excerpt(line: &str, max_chars: usize) -> (String, bool) {
     let lower = line.to_lowercase();
     let sensitive = [
@@ -2835,7 +3070,6 @@ mod tests {
         let store = ChronicleStore::open_in(&data_dir, &root).unwrap();
         let settings = ChronicleSettings {
             max_file_bytes: 4_096,
-            store_unsaved_content: true,
             exclude_patterns: vec!["generated/**".to_string()],
             ..Default::default()
         };
@@ -2916,7 +3150,6 @@ mod tests {
         assert_eq!(status.last_indexed_at, Some(time));
         assert_eq!(status.observations, 1);
         assert_eq!(status.events, 1);
-        assert_eq!(status.relations, 0);
         assert_eq!(status.decisions, 0);
     }
 
@@ -2969,13 +3202,16 @@ mod tests {
             ),
             1
         );
+        // Two file search rows plus one decision row synthesized from the
+        // notes.md "Decision:" marker.
         assert_eq!(
             count_with_project(
                 &store,
                 "SELECT COUNT(*) FROM search_docs WHERE project_id = ?1"
             ),
-            2
+            3
         );
+        assert_eq!(status.decisions, 1);
 
         let ignored_sql = "SELECT COUNT(*) FROM index_state WHERE project_id = ?1 AND path = ?2";
         assert_eq!(count_for_source(&store, ignored_sql, "ignored.txt"), 0);
@@ -3157,6 +3393,65 @@ mod tests {
     }
 
     #[test]
+    fn error_memory_dedupes_and_search_excludes_file_docs() {
+        let temp = TestDir::new("error-dedup");
+        let root = project_dir(&temp, "project");
+        let mut store = ChronicleStore::open_in(&temp.path().join("data"), &root).unwrap();
+        let input = || ChronicleObservationInput {
+            kind: "error_memory".to_string(),
+            predicate: "diagnostic_error".to_string(),
+            value: "src/main.ts:4:1 · Talos Sentinel: boom".to_string(),
+            confidence: 0.85,
+            status: "verified".to_string(),
+            source_kind: "diagnostic".to_string(),
+            source_path: Some("src/main.ts".to_string()),
+            line: Some(4),
+            evidence: Some("boom line".to_string()),
+        };
+
+        let first = store.observe(input()).unwrap();
+        let second = store.observe(input()).unwrap();
+        assert_eq!(first.id, second.id, "exact duplicate must collapse");
+
+        let mut other = input();
+        other.value = "src/main.ts:9:1 · Talos Sentinel: other".to_string();
+        let third = store.observe(other).unwrap();
+        assert_ne!(first.id, third.id);
+
+        // Indexer file docs never flood the default Chronicle listing.
+        store
+            .conn
+            .execute(
+                "INSERT INTO search_docs(project_id, kind, entity_id, source_path, title, body, evidence_id, created_at)
+                 VALUES(?1, 'file', NULL, 'src/main.ts', 'src/main.ts', 'diagnostic_error boom', NULL, 9999999999999)",
+                params![store.project_id],
+            )
+            .unwrap();
+        let listed = store.search("", Some(50)).unwrap();
+        assert!(listed.iter().all(|result| result.kind == "observation"));
+        assert!(listed.iter().any(|result| result.title.contains("src/main.ts")));
+        // Text search may still surface the indexed file (by design), but
+        // the observation with its human-readable title must be present.
+        let found = store.search("boom", Some(50)).unwrap();
+        assert!(found
+            .iter()
+            .any(|result| result.kind == "observation" && result.title.contains("src/main.ts")));
+
+        // Timeline excludes indexer noise.
+        store
+            .conn
+            .execute(
+                "INSERT INTO events(project_id, kind, summary, details, source_kind, created_at)
+                 VALUES(?1, 'index_completed', 'Indexed 0 files, 5 unchanged, 0 skipped', '{}', 'chronicle', 9999999999999)",
+                params![store.project_id],
+            )
+            .unwrap();
+        let timeline = store.timeline(Some(50)).unwrap();
+        assert!(timeline.iter().all(|event| event.kind != "index_completed"));
+        assert!(timeline.iter().any(|event| event.kind == "observation_recorded"));
+    }
+
+    #[test]
     fn decision_status_change_updates_search_and_timeline() {
         let temp = TestDir::new("decision-status");
         let root = project_dir(&temp, "project");
@@ -3275,8 +3570,8 @@ mod tests {
             .iter()
             .any(|result| result.snippet.contains("[redacted")));
 
-        // The user's decision text stays intact, but its indexed body does not
-        // leak the sensitive line.
+        // Decision text is redacted at rest too (like observations), so the
+        // stored row itself cannot leak the sensitive line.
         let decision = store
             .record_decision(ChronicleDecisionInput {
                 title: "Secrets live in the vault".to_string(),
@@ -3290,7 +3585,8 @@ mod tests {
                 line: None,
             })
             .expect("could not record decision");
-        assert!(decision.decision.contains("token"));
+        assert!(!decision.decision.contains("token"));
+        assert!(decision.decision.contains("[redacted potentially sensitive line]"));
 
         let body: String = store
             .conn
@@ -3314,7 +3610,8 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("could not read rebuilt decision search body");
-        assert_eq!(body, "[redacted potentially sensitive line]");
+        assert!(body.contains("[redacted potentially sensitive line]"));
+        assert!(!body.contains("token"));
     }
 
     #[test]
@@ -3395,14 +3692,16 @@ mod tests {
         let file_count = "SELECT COUNT(*) FROM search_docs WHERE project_id = ?1 AND kind = 'file'";
 
         let store = ChronicleStore::open_in(&temp.path().join("data"), &root).unwrap();
-        assert_eq!(count_with_project(&store, decision_count), 1);
+        // One user decision row plus one scan-derived decision row synthesized
+        // from the notes.md Decision marker.
+        assert_eq!(count_with_project(&store, decision_count), 2);
         assert_eq!(count_with_project(&store, observation_count), 1);
 
         // A changed file replaces only its scan-derived search row.
         write_file(&root, "notes.md", "Decision: use SQLite, revised\n");
         run_test_index(&temp, &root, 2);
         let store = ChronicleStore::open_in(&temp.path().join("data"), &root).unwrap();
-        assert_eq!(count_with_project(&store, decision_count), 1);
+        assert_eq!(count_with_project(&store, decision_count), 2);
         assert_eq!(count_with_project(&store, observation_count), 1);
         assert_eq!(count_with_project(&store, file_count), 1);
 
@@ -3413,6 +3712,118 @@ mod tests {
         assert_eq!(count_with_project(&store, file_count), 0);
         assert_eq!(count_with_project(&store, decision_count), 1);
         assert_eq!(count_with_project(&store, observation_count), 1);
+    }
+
+    #[test]
+    fn stale_scan_evidence_is_pruned_but_user_rows_survive() {
+        let temp = TestDir::new("prune-scan");
+        let root = project_dir(&temp, "project");
+        write_file(&root, "notes.md", "Decision: use SQLite\n// TODO: revisit\n");
+
+        run_test_index(&temp, &root, 1);
+        {
+            let mut store = ChronicleStore::open_in(&temp.path().join("data"), &root).unwrap();
+            store
+                .observe(ChronicleObservationInput {
+                    kind: "user_fact".to_string(),
+                    predicate: "owner".to_string(),
+                    value: "platform team".to_string(),
+                    confidence: 1.0,
+                    status: "verified".to_string(),
+                    source_kind: "user".to_string(),
+                    source_path: Some("notes.md".to_string()),
+                    line: None,
+                    evidence: None,
+                })
+                .expect("could not record user observation");
+        }
+
+        fs::remove_file(root.join("notes.md")).unwrap();
+        run_test_index(&temp, &root, 2);
+
+        let store = ChronicleStore::open_in(&temp.path().join("data"), &root).unwrap();
+        let scan_rows = |table: &str| {
+            let sql = format!(
+                "SELECT COUNT(*) FROM {table} WHERE project_id = ?1 AND source_kind = 'scan'"
+            );
+            count_with_project(&store, &sql)
+        };
+        assert_eq!(scan_rows("evidence"), 0);
+        assert_eq!(scan_rows("observations"), 0);
+        assert_eq!(
+            count_with_project(
+                &store,
+                "SELECT COUNT(*) FROM decisions WHERE project_id = ?1"
+            ),
+            0,
+            "scan-derived decision is pruned with its file"
+        );
+        assert_eq!(
+            count_with_project(
+                &store,
+                "SELECT COUNT(*) FROM observations WHERE project_id = ?1 AND source_kind = 'user'"
+            ),
+            1,
+            "user observations survive scan pruning"
+        );
+    }
+
+    #[test]
+    fn observation_and_decision_source_paths_must_be_project_relative() {
+        let temp = TestDir::new("source-paths");
+        let root = project_dir(&temp, "project");
+        let mut store = ChronicleStore::open_in(&temp.path().join("data"), &root).unwrap();
+
+        let observation = |source_path: &str| ChronicleObservationInput {
+            kind: "user_fact".to_string(),
+            predicate: "owner".to_string(),
+            value: "platform team".to_string(),
+            confidence: 1.0,
+            status: "verified".to_string(),
+            source_kind: "user".to_string(),
+            source_path: Some(source_path.to_string()),
+            line: None,
+            evidence: None,
+        };
+        assert!(store.observe(observation("src/main.rs")).is_ok());
+        assert!(store.observe(observation("../outside.rs")).is_err());
+        assert!(store.observe(observation("/etc/passwd")).is_err());
+        assert!(store.observe(observation("src\\main.rs")).is_err());
+
+        let mut decision = ChronicleDecisionInput {
+            title: "Use SQLite".to_string(),
+            context: None,
+            decision: "Persist locally".to_string(),
+            consequences: None,
+            status: "accepted".to_string(),
+            supersedes_id: None,
+            evidence: None,
+            source_path: Some("../outside.rs".to_string()),
+            line: None,
+        };
+        assert!(store.record_decision(decision.clone()).is_err());
+        decision.source_path = Some("docs/adr.md".to_string());
+        assert!(store.record_decision(decision).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chronicle_database_files_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TestDir::new("perms");
+        let root = project_dir(&temp, "project");
+        let data_dir = temp.path().join("data");
+        let _store = ChronicleStore::open_in(&data_dir, &root).unwrap();
+        let dir_mode = fs::metadata(&data_dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        let db = fs::read_dir(&data_dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "sqlite"))
+            .expect("database file");
+        let db_mode = fs::metadata(&db).unwrap().permissions().mode() & 0o777;
+        assert_eq!(db_mode, 0o600);
     }
 
     #[test]

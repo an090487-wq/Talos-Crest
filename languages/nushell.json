@@ -1,0 +1,10 @@
+{
+  "id": "nushell",
+  "name": "Nushell",
+  "extensions": [
+    ".nu"
+  ],
+  "run": "nu {file}",
+  "build": null,
+  "paths": []
+}

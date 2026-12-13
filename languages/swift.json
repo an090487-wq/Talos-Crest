@@ -1,0 +1,14 @@
+{
+  "id": "swift",
+  "name": "Swift",
+  "extensions": [
+    ".swift"
+  ],
+  "lsp": {
+    "command": "sourcekit-lsp",
+    "args": []
+  },
+  "run": "swift {file}",
+  "build": "swiftc {file} -o {output}",
+  "paths": []
+}

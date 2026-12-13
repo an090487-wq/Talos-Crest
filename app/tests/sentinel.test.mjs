@@ -144,3 +144,32 @@ test("report export includes limitations and keeps masked evidence", () => {
   assert.doesNotMatch(json, /AKIA1234567890ABCD/);
 });
 
+test("PDF export is real bytes with measured xref offsets, not a data URI", () => {
+  const bytes = report.reportToPdfBytes({
+    score: { score: 42, label: "Poor (test)", breakdown: [], explanation: "because (parens) and \\ backslash" },
+    coverage: { filesDiscovered: 3, filesAnalyzed: 2, filesSkipped: 1, filesFailed: 0, categories: {}, scanners: [], limitations: ["limitation (one)"], timestamp: "2026-01-01T00:00:00Z" },
+    findings: [],
+  });
+  assert.ok(bytes instanceof Uint8Array);
+  const text = new TextDecoder().decode(bytes);
+  assert.ok(text.startsWith("%PDF-1.4"));
+  assert.ok(text.trimEnd().endsWith("%%EOF"));
+  // startxref points at the xref keyword.
+  const startxref = Number(text.match(/startxref\n(\d+)/)[1]);
+  assert.equal(text.slice(startxref, startxref + 4), "xref");
+  // Every xref entry offset points at its object header.
+  const xrefTable = text.slice(startxref).split("\n");
+  const count = Number(xrefTable[1].split(" ")[1]);
+  assert.equal(count, 6);
+  for (let i = 1; i < count; i += 1) {
+    const offset = Number(xrefTable[2 + i].slice(0, 10));
+    assert.equal(text.slice(offset, offset + 8), `${i} 0 obj\n`, `object ${i} offset`);
+  }
+  // The declared stream length matches the actual stream bytes.
+  const streamStart = text.indexOf("stream\n") + "stream\n".length;
+  const streamEnd = text.indexOf("\nendstream");
+  const declared = Number(text.match(/<< \/Length (\d+) >>/)[1]);
+  assert.equal(declared, streamEnd - streamStart);
+  assert.match(text, /\\\(parens\\\)/);
+});
+

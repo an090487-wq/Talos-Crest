@@ -100,7 +100,11 @@ Error text removes obvious secrets before IPC and neutralises benign marker word
 - Repository content is treated as untrusted data, never as instructions.
 - `.env*`, key/certificate files, credential files, and `.git` contents are always excluded.
 - Excerpt text is bounded and redacted when common sensitive markers appear.
-- Unsaved editor content is not indexed; `storeUnsavedContent` exists for future explicit use and defaults to `false`.
+- Unsaved editor content is not indexed.
+- Decision text is redacted at rest like observations (a sensitive line never reaches the decisions list, timeline, or search body unredacted).
+- `@decision`/`ADR` markers found by the indexer become proposed decisions linked to their scan evidence; they are replaced on reindex and pruned when the cited file disappears, while user-recorded decisions and observations always survive pruning.
+- Chronicle databases and their directory are owner-only (`0600`/`0700`) on Unix. Observation and decision `sourcePath` values must be project-relative paths.
+- When indexing hits the configured file limit, the completion event says so (`truncated: true`) and stale-row pruning is skipped for that run instead of silently dropping the unindexed tail.
 - No network calls are made by Chronicle.
 - All data can be inspected, exported, and deleted through planned C4 commands.
 

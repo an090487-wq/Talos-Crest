@@ -4,7 +4,7 @@ use std::{
     fs,
     io::{BufReader, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
-    process::{ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, OnceLock,
@@ -22,6 +22,7 @@ mod embedded_assets {
 mod github;
 mod insights;
 mod lsp;
+mod sqlwork;
 mod terminal;
 mod workspace;
 
@@ -30,6 +31,7 @@ use embedded_assets::EMBEDDED_ASSETS;
 static PROJECT_WATCHERS: OnceLock<Mutex<HashMap<String, notify::RecommendedWatcher>>> =
     OnceLock::new();
 static ACTIVE_RUN_STDINS: OnceLock<Mutex<HashMap<String, ChildStdin>>> = OnceLock::new();
+static ACTIVE_RUN_CHILDREN: OnceLock<Mutex<HashMap<String, Arc<Mutex<Child>>>>> = OnceLock::new();
 static FILE_WRITE_LOCK: Mutex<()> = Mutex::new(());
 static NEXT_WINDOW_ID: AtomicU64 = AtomicU64::new(0);
 // A hung renderer must never trap the window. Any close request arms a backend
@@ -43,32 +45,74 @@ static CLOSE_WATCHDOG_TOKEN: AtomicU64 = AtomicU64::new(0);
 // Control refresh. Cache successful resolutions; failures are never cached so
 // a folder that later becomes a repository is detected correctly.
 static GIT_TOPLEVEL_CACHE: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
-// Language configs are immutable for the life of a process, but the Explorer
-// requests the registry on every directory expansion and metadata lookup. Cache
-// the parsed registry per directory instead of re-reading and re-parsing every
-// `*.json` file each time.
-static LANGUAGE_REGISTRY_CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<Registry>>>> = OnceLock::new();
+// The Explorer requests the registry on every directory expansion and
+// metadata lookup, so parsed registries are cached per directory. A cheap
+// fingerprint (file names + sizes + mtimes) validates the entry on each
+// call: editing a language JSON in TALOS_LANG_DIR (or the standalone-assets
+// cache) takes effect without a restart, while the steady-state cost is
+// one stat per config file instead of a full re-parse.
+static LANGUAGE_REGISTRY_CACHE: OnceLock<Mutex<HashMap<PathBuf, (Arc<Registry>, u64)>>> =
+    OnceLock::new();
+
+fn registry_fingerprint(dir: &Path) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+        .collect();
+    paths.sort();
+    for path in paths {
+        path.file_name().hash(&mut hasher);
+        if let Ok(metadata) = fs::metadata(&path) {
+            metadata.len().hash(&mut hasher);
+            metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_nanos())
+                .hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
 
 fn cached_language_registry(dir: &Path) -> Option<Arc<Registry>> {
+    let fingerprint = registry_fingerprint(dir);
     let mut cache = LANGUAGE_REGISTRY_CACHE
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    if let Some(registry) = cache.get(dir) {
-        return Some(registry.clone());
+    if let Some((registry, cached_fingerprint)) = cache.get(dir) {
+        if *cached_fingerprint == fingerprint {
+            return Some(registry.clone());
+        }
     }
     let registry = Arc::new(Registry::load_dir(dir).ok()?);
-    cache.insert(dir.to_path_buf(), registry.clone());
+    cache.insert(dir.to_path_buf(), (registry.clone(), fingerprint));
     Some(registry)
 }
 
 fn cached_git_toplevel(root: &str) -> Option<PathBuf> {
-    GIT_TOPLEVEL_CACHE
+    let mut cache = GIT_TOPLEVEL_CACHE
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .get(root)
-        .cloned()
+        .unwrap_or_else(|error| error.into_inner());
+    let cached = cache.get(root).cloned()?;
+    // A cached resolution is only trusted while the repository metadata is
+    // still there; deleting/moving `.git` invalidates the entry so the next
+    // lookup re-resolves (parent repo or a clean "not a repository").
+    if cached.join(".git").symlink_metadata().is_ok() {
+        Some(cached)
+    } else {
+        cache.remove(root);
+        None
+    }
 }
 
 fn clear_git_toplevel_cache() {
@@ -81,6 +125,10 @@ fn clear_git_toplevel_cache() {
 
 fn active_run_stdin_map() -> &'static Mutex<HashMap<String, ChildStdin>> {
     ACTIVE_RUN_STDINS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn active_run_children() -> &'static Mutex<HashMap<String, Arc<Mutex<Child>>>> {
+    ACTIVE_RUN_CHILDREN.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 #[derive(Default)]
@@ -377,6 +425,181 @@ fn startup_file() -> Option<String> {
     std::env::args().skip(1).find(|arg| !arg.starts_with('-'))
 }
 
+/// Whether an allowlisted external AI CLI is installed on PATH. The
+/// terminal UI asks before typing its launch command so a missing binary
+/// surfaces as a status message instead of a shell "command not found".
+struct OpenCodeServer {
+    child: Child,
+    port: u16,
+    password: String,
+}
+
+static OPENCODE_SERVER: Mutex<Option<OpenCodeServer>> = Mutex::new(None);
+
+fn opencode_server_password() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mixed = nanos ^ ((std::process::id() as u128) << 64) ^ 0x9e37_79b9_7f4a_7c15;
+    format!("{mixed:032x}")
+}
+
+fn kill_opencode_server() {
+    if let Ok(mut guard) = OPENCODE_SERVER.lock() {
+        if let Some(mut server) = guard.take() {
+            let _ = server.child.kill();
+            let _ = server.child.wait();
+        }
+    }
+}
+
+/// Starts (once) a local `opencode serve` process and returns its web UI
+/// URL with credentials embedded, for the OpenCode assistant pane iframe.
+/// The server is reused across opens and killed when Talos exits.
+#[tauri::command]
+fn ensure_opencode_server(root: Option<String>) -> Result<String, String> {
+    let mut guard = OPENCODE_SERVER
+        .lock()
+        .map_err(|_| "OpenCode server state is unavailable".to_string())?;
+    if let Some(server) = guard.as_mut() {
+        match server.child.try_wait() {
+            Ok(None) => {
+                let (port, password) = (server.port, server.password.clone());
+                drop(guard);
+                return opencode_connect_url(port, &password);
+            }
+            _ => {
+                let _ = server.child.kill();
+                *guard = None;
+            }
+        }
+    }
+    let resolved = find_on_path("opencode")
+        .or_else(|| find_on_path("opencode.exe"))
+        .ok_or_else(|| {
+            "OpenCode is not installed on PATH. Install it from opencode.ai/docs, then reopen OpenCode.".to_string()
+        })?;
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| format!("could not reserve a local port for OpenCode: {e}"))?;
+        listener
+            .local_addr()
+            .map(|addr| addr.port())
+            .map_err(|e| format!("could not read local port: {e}"))?
+    };
+    let password = opencode_server_password();
+    let mut command = Command::new(&resolved);
+    command
+        .args(["serve", "--hostname", "127.0.0.1", "--port", &port.to_string()])
+        .env("OPENCODE_SERVER_PASSWORD", &password)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(root) = root.as_deref() {
+        let root_path = Path::new(root);
+        if root_path.is_dir() {
+            command.current_dir(root_path);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("could not start OpenCode server: {e}"))?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Ok(Some(_)) = child.try_wait() {
+            return Err(
+                "OpenCode server exited during startup. Run `opencode serve` in a terminal to see why."
+                    .to_string(),
+            );
+        }
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            break;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            return Err("OpenCode server did not start in time.".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let server = OpenCodeServer { child, port, password };
+    let (port, password) = (server.port, server.password.clone());
+    *guard = Some(server);
+    drop(guard);
+    opencode_connect_url(port, &password)
+}
+
+/// Mints a short-lived pairing code from the local server and returns the
+/// browser connect URL. Navigating an iframe there sets the session
+/// cookie in the webview and redirects into the web app, already paired.
+fn opencode_connect_url(port: u16, password: &str) -> Result<String, String> {
+    use std::io::Write as _;
+    let auth = STANDARD.encode(format!("opencode:{password}"));
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
+        .map_err(|e| format!("could not reach OpenCode server: {e}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| format!("could not configure OpenCode connection: {e}"))?;
+    write!(
+        stream,
+        "POST /api/pair HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic {auth}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+    .map_err(|e| format!("could not pair with OpenCode server: {e}"))?;
+    let mut response = String::new();
+    stream
+        .take(64 * 1024)
+        .read_to_string(&mut response)
+        .map_err(|e| format!("could not read OpenCode pairing response: {e}"))?;
+    let body = response
+        .split("\r\n\r\n")
+        .nth(1)
+        .ok_or_else(|| "OpenCode pairing response was malformed".to_string())?;
+    let value: serde_json::Value =
+        serde_json::from_str(body).map_err(|e| format!("OpenCode pairing response was invalid: {e}"))?;
+    let code = value
+        .get("code")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "OpenCode pairing response had no code".to_string())?;
+    Ok(format!("http://127.0.0.1:{port}/auth/connect/{code}"))
+}
+
+#[tauri::command]
+fn command_on_path(name: String) -> bool {
+    if !matches!(name.as_str(), "opencode" | "ollama") {
+        return false;
+    }
+    find_on_path(&name).is_some() || find_on_path(&format!("{name}.exe")).is_some()
+}
+
+/// Classifies a path as "file" or "directory" (following symlinks), or None
+/// when it does not exist or is neither. Startup/session-restore code uses
+/// this so a folder passed on the command line or saved in a session is
+/// opened as a workspace instead of failing with "Is a directory".
+#[tauri::command]
+fn path_kind(path: String) -> Option<String> {
+    if path.trim().is_empty() || path.len() > 4096 || path.contains('\0') {
+        return None;
+    }
+    let metadata = fs::metadata(&path).ok()?;
+    if metadata.is_dir() {
+        Some("directory".into())
+    } else if metadata.is_file() {
+        Some("file".into())
+    } else {
+        None
+    }
+}
+
 #[tauri::command]
 fn create_window(
     app: tauri::AppHandle,
@@ -444,11 +667,6 @@ fn take_window_context(
         .map_err(|error| format!("window context lock failed: {error}"))?
         .remove(window.label())
         .unwrap_or_default())
-}
-
-#[tauri::command]
-fn is_android() -> bool {
-    cfg!(target_os = "android")
 }
 
 // ---------- recent workspaces ----------
@@ -525,11 +743,6 @@ fn remember_workspace(root: String) -> Result<RecentWorkspace, String> {
     items.truncate(MAX_RECENT_WORKSPACES);
     save_recent_workspaces(&items)?;
     Ok(item)
-}
-
-#[tauri::command]
-fn clear_recent_workspaces() -> Result<(), String> {
-    save_recent_workspaces(&[])
 }
 
 // ---------- config + extensions ----------
@@ -864,28 +1077,16 @@ fn validate_extension_manifest(
                 .ok_or("language extension needs a 'language' section")?;
             let parsed: Language = serde_json::from_value(language.clone())
                 .map_err(|error| format!("invalid language configuration: {error}"))?;
-            if !valid_id(&parsed.id)
-                || parsed.name.trim().is_empty()
-                || parsed.extensions.is_empty()
-                || parsed.extensions.iter().any(|extension| {
-                    !extension.starts_with('.')
-                        || extension.len() < 2
-                        || !extension[1..]
-                            .bytes()
-                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-                })
-            {
-                return Err(
-                    "language configuration contains invalid id, name, or extensions".into(),
-                );
+            if !valid_id(&parsed.id) {
+                return Err("language configuration contains an invalid id".into());
             }
-            if parsed
-                .run
-                .as_ref()
-                .is_some_and(|command| command.trim().is_empty() || command.len() > 4096)
-            {
-                return Err("language run command is empty or too long".into());
-            }
+            // One validation rule set for bundled and extension languages:
+            // core::Language::validate covers extensions, {file} templates,
+            // control characters, and LSP command safety. The bundled
+            // registry packs all satisfy it.
+            parsed.validate().map_err(|error| {
+                format!("language configuration is invalid: {error}")
+            })?;
         }
         "snippets" => {
             let snippets = manifest
@@ -1031,9 +1232,24 @@ fn default_registry(app: tauri::AppHandle) -> Result<String, String> {
 }
 
 fn language_registry(resource_dir: Option<&Path>) -> Option<Arc<Registry>> {
-    languages_dirs(resource_dir)
-        .iter()
-        .find_map(|dir| cached_language_registry(dir))
+    // Merge every directory in priority order (bundled first) instead of
+    // taking the first that loads: a plugin directory can add languages, but
+    // an empty or hostile one can neither hide the bundled catalogue nor
+    // claim its ids/extensions. See Registry::merge_from.
+    let mut merged: Option<Registry> = None;
+    for dir in languages_dirs(resource_dir) {
+        if let Some(reg) = cached_language_registry(&dir) {
+            match &mut merged {
+                None => {
+                    let mut fresh = Registry::default();
+                    fresh.merge_from(&reg);
+                    merged = Some(fresh);
+                }
+                Some(existing) => existing.merge_from(&reg),
+            }
+        }
+    }
+    merged.map(Arc::new)
 }
 
 fn language_for_path(path: &Path, registry: Option<&Registry>) -> String {
@@ -2123,6 +2339,318 @@ async fn search_workspace_text(
     .map_err(|error| format!("workspace text search task failed: {error}"))?
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReplaceFileRequest {
+    path: String,
+    search: String,
+    replacement: String,
+    expected: usize,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReplaceFileResult {
+    path: String,
+    replaced: usize,
+    skipped: bool,
+    reason: Option<String>,
+}
+
+/// Applies previewed find-and-replace edits. Each file is re-validated
+/// against the workspace policy and its exact-match count must still equal
+/// the preview count, otherwise the file is skipped (never partially
+/// replaced) — a stale preview can never silently rewrite different text.
+fn replace_workspace_text_at(
+    root: &str,
+    exclusions: &[String],
+    show_hidden: bool,
+    show_ignored: bool,
+    files: &[ReplaceFileRequest],
+) -> Result<Vec<ReplaceFileResult>, String> {
+    const MAX_REPLACE_FILE_BYTES: u64 = 512 * 1024;
+    let mut results = Vec::new();
+    for request in files {
+        if request.search.is_empty() {
+            return Err("search text is empty".into());
+        }
+        let skipped = |reason: String| ReplaceFileResult {
+            path: request.path.clone(),
+            replaced: 0,
+            skipped: true,
+            reason: Some(reason),
+        };
+        let validated =
+            snapshot_file_paths(root, std::slice::from_ref(&request.path), exclusions, show_hidden, show_ignored)?;
+        let Some(canonical) = validated.first() else {
+            results.push(skipped("outside the workspace or ignored".into()));
+            continue;
+        };
+        let path = PathBuf::from(canonical);
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_REPLACE_FILE_BYTES => metadata,
+            _ => {
+                results.push(skipped("not a readable file within the size limit".into()));
+                continue;
+            }
+        };
+        let _ = metadata;
+        let text = match fs::read_to_string(&path) {
+            Ok(text) if !text.contains('\0') => text,
+            _ => {
+                results.push(skipped("could not read file as text".into()));
+                continue;
+            }
+        };
+        let exact_count = text.matches(&request.search).count();
+        if exact_count != request.expected {
+            results.push(skipped(format!(
+                "file changed since preview: expected {} match(es), found {}",
+                request.expected, exact_count
+            )));
+            continue;
+        }
+        if exact_count == 0 {
+            results.push(ReplaceFileResult {
+                path: request.path.clone(),
+                replaced: 0,
+                skipped: false,
+                reason: None,
+            });
+            continue;
+        }
+        let replaced_text = text.replace(&request.search, &request.replacement);
+        let write_result = {
+            let _guard = FILE_WRITE_LOCK
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            fs::write(&path, replaced_text)
+        };
+        match write_result {
+            Ok(()) => results.push(ReplaceFileResult {
+                path: request.path.clone(),
+                replaced: exact_count,
+                skipped: false,
+                reason: None,
+            }),
+            Err(error) => results.push(skipped(format!("could not write file: {error}"))),
+        }
+    }
+    Ok(results)
+}
+
+#[tauri::command]
+async fn replace_workspace_text(
+    root: String,
+    exclusions: Vec<String>,
+    show_hidden: bool,
+    show_ignored: bool,
+    files: Vec<ReplaceFileRequest>,
+) -> Result<Vec<ReplaceFileResult>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        replace_workspace_text_at(&root, &exclusions, show_hidden, show_ignored, &files)
+    })
+    .await
+    .map_err(|error| format!("workspace replace task failed: {error}"))?
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectCommandResult {
+    program: String,
+    stdout: String,
+    stderr: String,
+    code: i32,
+}
+
+/// Runs a detected project build/test command (cargo, npm scripts, go, make,
+/// pytest, …) in the workspace root with the same bounded capture as
+/// single-file builds. The program is allowlisted and resolved on PATH;
+/// arguments are passed as argv, never through a shell.
+#[tauri::command]
+async fn run_project_command(
+    root: String,
+    program: String,
+    args: Vec<String>,
+) -> Result<ProjectCommandResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        const ALLOWED_PROGRAMS: &[&str] = &[
+            "cargo", "npm", "pnpm", "yarn", "go", "make", "python3", "python", "pytest",
+        ];
+        if !ALLOWED_PROGRAMS.contains(&program.as_str()) {
+            return Err(format!("program '{program}' is not an allowed project command"));
+        }
+        if args.len() > 16 || args.iter().any(|arg| arg.is_empty() || arg.len() > 200 || arg.contains('\0') || arg.contains('\n')) {
+            return Err("invalid project command arguments".into());
+        }
+        let root_path = canonical_project_root(&root)?;
+        let resolved = find_on_path(&program)
+            .or_else(|| find_on_path(&format!("{program}.exe")))
+            .ok_or_else(|| format!("'{program}' was not found in PATH"))?;
+        let mut command = Command::new(resolved);
+        command.args(&args).current_dir(&root_path);
+        let out = run_captured_bounded(command, std::time::Duration::from_secs(300))
+            .map_err(|error| format!("could not start {program}: {error}"))?;
+        Ok(ProjectCommandResult {
+            program,
+            stdout: out.stdout,
+            stderr: out.stderr,
+            code: out.code,
+        })
+    })
+    .await
+    .map_err(|error| format!("project command task failed: {error}"))?
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GitBlameLine {
+    line: usize,
+    author: String,
+    commit: String,
+    summary: String,
+}
+
+/// Formats document text with the conventional external formatter for its
+/// extension (prettier, rustfmt, clang-format, gofmt, black, shfmt) by
+/// running it on a private temp file and reading the result back. Used when
+/// no language server offers formatting. Errors name the missing formatter.
+#[tauri::command]
+async fn format_document_text(extension: String, text: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let extension = extension.trim().trim_start_matches('.').to_ascii_lowercase();
+        let (program, build_args): (&str, Vec<String>) = match extension.as_str() {
+            "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "json" | "css" | "html" | "md"
+            | "yaml" | "yml" => ("prettier", vec!["--write".into()]),
+            "rs" => ("rustfmt", vec!["--edition".into(), "2021".into()]),
+            "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "java" | "cs" => {
+                ("clang-format", vec!["-i".into()])
+            }
+            "go" => ("gofmt", vec!["-w".into()]),
+            "py" => ("black", vec!["-q".into()]),
+            "sh" | "bash" | "zsh" => ("shfmt", vec!["-w".into()]),
+            _ => {
+                return Err(format!(
+                    "No built-in formatter for .{extension} files (a language server can still format them)"
+                ))
+            }
+        };
+        let resolved = find_on_path(program)
+            .or_else(|| find_on_path(&format!("{program}.exe")))
+            .ok_or_else(|| {
+                format!("formatter '{program}' is not installed on this machine")
+            })?;
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("talos-fmt-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(&dir).map_err(|e| format!("could not create format workspace: {e}"))?;
+        let file = dir.join(format!("document.{extension}"));
+        let result = (|| -> Result<String, String> {
+            fs::write(&file, &text).map_err(|e| format!("could not stage formatting: {e}"))?;
+            let mut command = Command::new(&resolved);
+            command.args(&build_args).arg(&file);
+            let out = run_captured_bounded(command, std::time::Duration::from_secs(30))
+                .map_err(|e| format!("could not run {program}: {e}"))?;
+            if out.code != 0 {
+                let detail = out.stderr.trim();
+                return Err(format!(
+                    "{program} failed: {}",
+                    if detail.is_empty() { "unknown error" } else { detail }
+                ));
+            }
+            fs::read_to_string(&file).map_err(|e| format!("could not read formatted text: {e}"))
+        })();
+        let _ = fs::remove_dir_all(&dir);
+        result
+    })
+    .await
+    .map_err(|error| format!("formatting task failed: {error}"))?
+}
+
+#[tauri::command]
+async fn git_stash_list(root: String) -> Result<Vec<String>, String> {
+    let mut cmd = git_command(&root)?;
+    cmd.arg("stash").arg("list");
+    let text = run_git(cmd, "git stash list")?;
+    Ok(text.lines().map(str::to_string).collect())
+}
+
+#[tauri::command]
+async fn git_stash_push(root: String, message: String) -> Result<String, String> {
+    let message = message.trim();
+    if message.is_empty() || message.len() > 200 || message.contains('\n') {
+        return Err("stash message must be 1-200 characters on one line".into());
+    }
+    let mut cmd = git_command(&root)?;
+    cmd.arg("stash").arg("push").arg("-m").arg(message);
+    run_git(cmd, "git stash push")
+}
+
+#[tauri::command]
+async fn git_stash_pop(root: String) -> Result<String, String> {
+    let mut cmd = git_command(&root)?;
+    cmd.arg("stash").arg("pop");
+    run_git(cmd, "git stash pop")
+}
+
+#[tauri::command]
+async fn git_blame(root: String, path: String) -> Result<Vec<GitBlameLine>, String> {
+    let relative = validate_git_paths(vec![path])?[0].clone();
+    let mut cmd = git_command(&root)?;
+    cmd.arg("blame").arg("--porcelain").arg("--").arg(&relative);
+    let text = run_git(cmd, "git blame")?;
+    let mut lines = Vec::new();
+    let mut current: Option<GitBlameLine> = None;
+    // Porcelain prints author/summary only for the first line of a block;
+    // remember the last seen fields per commit for continuation lines.
+    let mut last_commit = String::new();
+    let mut last_author = String::new();
+    let mut last_summary = String::new();
+    for raw in text.lines() {
+        if raw.len() >= 40 && raw.as_bytes().get(40) == Some(&b' ') {
+            let commit = raw[..40].to_string();
+            // Porcelain header: <sha> <original-line> <final-line> [<num-lines>]
+            let parts: Vec<&str> = raw[41..].split_whitespace().collect();
+            let line_number = parts.get(1).and_then(|part| part.parse::<usize>().ok()).unwrap_or(0);
+            if let Some(finished) = current.take() {
+                lines.push(finished);
+            }
+            let inherited = commit == last_commit;
+            current = Some(GitBlameLine {
+                line: line_number,
+                author: if inherited { last_author.clone() } else { String::new() },
+                commit: commit.clone(),
+                summary: if inherited { last_summary.clone() } else { String::new() },
+            });
+            last_commit = commit;
+            continue;
+        }
+        let Some(entry) = current.as_mut() else {
+            continue;
+        };
+        if let Some(author) = raw.strip_prefix("author ") {
+            entry.author = author.trim().to_string();
+            last_author = entry.author.clone();
+        } else if let Some(summary) = raw.strip_prefix("summary ") {
+            entry.summary = summary.trim().to_string();
+            last_summary = entry.summary.clone();
+        } else if raw.starts_with('\t') {
+            if let Some(finished) = current.take() {
+                lines.push(finished);
+            }
+            if lines.len() >= 3_000 {
+                break;
+            }
+        }
+    }
+    if let Some(finished) = current.take() {
+        lines.push(finished);
+    }
+    Ok(lines)
+}
+
 #[tauri::command]
 async fn workspace_entry_metadata(
     app: tauri::AppHandle,
@@ -2146,6 +2674,17 @@ async fn workspace_entry_metadata(
     })
     .await
     .map_err(|error| format!("workspace metadata task failed: {error}"))?
+}
+
+/// Build-output directories hold generated assets (bundled JS, codegen
+/// output) that must never be analyzed as project sources — they only
+/// produce oversized/non-UTF-8 warning noise.
+fn is_generated_output_path(root: &Path, canonical: &Path) -> bool {
+    let relative = canonical.strip_prefix(root).unwrap_or(canonical);
+    relative.components().any(|component| {
+        matches!(component, Component::Normal(name)
+            if name == "target" || name == "dist" || name == "node_modules")
+    })
 }
 
 fn read_project_sources(root: &str, paths: &[String]) -> Result<ProjectSources, String> {
@@ -2180,7 +2719,7 @@ fn read_project_sources(root: &str, paths: &[String]) -> Result<ProjectSources, 
                 continue;
             }
         };
-        let metadata = match fs::symlink_metadata(&candidate) {
+        let metadata = match fs::metadata(&canonical) {
             Ok(metadata) if metadata.is_file() => metadata,
             Ok(_) => continue,
             Err(error) => {
@@ -2196,6 +2735,9 @@ fn read_project_sources(root: &str, paths: &[String]) -> Result<ProjectSources, 
         if !supported.contains(&extension.as_str()) {
             continue;
         }
+        if is_generated_output_path(&root, &canonical) {
+            continue;
+        }
         if metadata.len() > MAX_FILE_BYTES
             || bytes_read.saturating_add(metadata.len()) > MAX_TOTAL_BYTES
         {
@@ -2204,6 +2746,10 @@ fn read_project_sources(root: &str, paths: &[String]) -> Result<ProjectSources, 
         }
         let text = match fs::read_to_string(&canonical) {
             Ok(text) => text,
+            // Generated/binary assets (e.g. Tauri codegen bundles under
+            // target/) carry source extensions but are not UTF-8 text.
+            // Skip them silently instead of warning on every analysis.
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => continue,
             Err(error) => {
                 warnings.push(format!("Could not read {path}: {error}"));
                 continue;
@@ -3356,37 +3902,38 @@ fn cancel_close_watchdog() {
 
 #[tauri::command]
 fn ext_list() -> Result<Vec<serde_json::Value>, String> {
+    // The installed-extension folder is user-writable cache: one corrupt file
+    // must hide only itself, never break listing (or resolution) for the rest.
     let mut out = Vec::new();
     let dir = ext_dir();
-    let state = read_extension_state()?;
+    let state = read_extension_state().unwrap_or_default();
     if dir.exists() {
-        let entries = fs::read_dir(&dir)
-            .map_err(|error| format!("could not read extensions {}: {error}", dir.display()))?;
-        for entry in entries {
-            let entry =
-                entry.map_err(|error| format!("could not read extension entry: {error}"))?;
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return Ok(out);
+        };
+        for entry in entries.flatten() {
             let path = entry.path();
-            if !entry
-                .file_type()
-                .map_err(|error| format!("could not inspect {}: {error}", path.display()))?
-                .is_file()
-            {
+            if !path.is_file() {
                 continue;
             }
             if path.extension().and_then(|x| x.to_str()) != Some("json") {
                 continue;
             }
-            let text = fs::read_to_string(&path)
-                .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-            let mut manifest: serde_json::Value = serde_json::from_str(&text)
-                .map_err(|error| format!("invalid extension {}: {error}", path.display()))?;
-            let id = manifest
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(mut manifest) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            let Some(id) = manifest
                 .get("id")
                 .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| format!("extension {} has no id", path.display()))?
-                .to_string();
+                .map(str::to_string)
+            else {
+                continue;
+            };
             if !valid_id(&id) {
-                return Err(format!("extension {} has an invalid id", path.display()));
+                continue;
             }
             let required = extension_permission_requirements(&manifest);
             let status = state.get(&id).and_then(serde_json::Value::as_object);
@@ -3411,12 +3958,13 @@ fn ext_list() -> Result<Vec<serde_json::Value>, String> {
                             .all(|permission| granted.contains(permission)),
                 );
             let rollback_manifest = dir.join("rollback").join(&id).join("manifest.json");
-            let rollback_text = read_optional_bytes(&rollback_manifest)?;
+            let rollback_text = read_optional_bytes(&rollback_manifest).unwrap_or(None);
             let rollback_value = rollback_text
                 .as_deref()
                 .map(serde_json::from_slice::<serde_json::Value>)
                 .transpose()
-                .map_err(|error| format!("invalid rollback manifest for {id}: {error}"))?;
+                .ok()
+                .flatten();
             let rollback_version = rollback_value
                 .as_ref()
                 .and_then(|value| value.get("version"))
@@ -3427,9 +3975,9 @@ fn ext_list() -> Result<Vec<serde_json::Value>, String> {
                 .map(str::to_string);
             let rollback_available =
                 rollback_version.is_some() && rollback_version != current_version.as_deref();
-            let object = manifest.as_object_mut().ok_or_else(|| {
-                format!("extension {} manifest must be an object", path.display())
-            })?;
+            let Some(object) = manifest.as_object_mut() else {
+                continue;
+            };
             object.insert("enabled".into(), serde_json::Value::Bool(enabled));
             object.insert(
                 "grantedPermissions".into(),
@@ -4149,45 +4697,257 @@ fn append_run_arguments(command: &str, args: &str) -> Result<String, String> {
     Ok(result)
 }
 
-fn run_process_command(lang: &Language, path: &Path, args: &str) -> Result<Command, String> {
-    let base = lang
-        .run_command(path)
-        .ok_or_else(|| format!("{} has no run command configured", lang.name))?;
-    let cmd = append_run_arguments(&base, args)?;
+/// Shell invocation for run/build templates on Windows. The templates are
+/// POSIX shell (`&&`, `;`, `$(...)`, `rm`), and `cmd.exe /C` additionally
+/// mangles quoted arguments whose paths contain spaces (its /C quote
+/// stripping corrupts the command line) — every file under a profile path
+/// with a space failed to run. Prefer Git Bash / sh when present (the
+/// common case on dev machines) and fall back to `cmd /S /C` with explicit
+/// outer quoting.
+fn windows_shell_args(
+    cmd: &str,
+    bash: Option<PathBuf>,
+    sh: Option<PathBuf>,
+) -> (PathBuf, Vec<String>) {
+    if let Some(bash) = bash {
+        return (bash, vec!["-c".to_string(), cmd.to_string()]);
+    }
+    if let Some(sh) = sh {
+        return (sh, vec!["-c".to_string(), cmd.to_string()]);
+    }
+    (
+        PathBuf::from("cmd"),
+        vec![
+            "/S".to_string(),
+            "/C".to_string(),
+            format!("\"{cmd}\""),
+        ],
+    )
+}
+
+fn shell_command(cmd: &str) -> Command {
     let mut command;
     #[cfg(windows)]
     {
-        command = Command::new("cmd");
-        command.arg("/C").arg(&cmd);
+        let mut bash = find_on_path("bash.exe");
+        if bash.is_none() {
+            for candidate in [
+                std::env::var_os("ProgramFiles").map(|root| {
+                    PathBuf::from(root).join("Git").join("bin").join("bash.exe")
+                }),
+                std::env::var_os("LOCALAPPDATA")
+                    .map(|root| PathBuf::from(root).join("Programs").join("Git").join("bin").join("bash.exe")),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if candidate.is_file() {
+                    bash = Some(candidate);
+                    break;
+                }
+            }
+        }
+        let (program, args) = windows_shell_args(
+            cmd,
+            bash,
+            find_on_path("sh.exe").or_else(|| find_on_path("sh")),
+        );
+        command = Command::new(program);
+        command.args(args);
     }
     #[cfg(not(windows))]
     {
         command = Command::new("sh");
-        command.arg("-c").arg(&cmd);
+        command.arg("-c").arg(cmd);
     }
     // AppImage runtimes export these for their own bundled libraries. When a
-    // user runs source code, a child shell must see the normal system Python
-    // environment instead of the temporary AppImage mount.
+    // user runs or builds code, a child shell must see the normal system
+    // Python environment instead of the temporary AppImage mount.
     #[cfg(unix)]
     {
+        // Own process group so a timeout/stop can terminate the whole tree
+        // (compiler shells spawn the real binary as a grandchild).
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
         for key in ["PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH", "APPDIR", "APPIMAGE"] {
             if std::env::var(key).is_ok_and(|value| value.contains(".mount_")) {
                 command.env_remove(key);
             }
         }
     }
-    Ok(command)
+    command
+}
+
+fn kill_process_group(pid: u32) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .arg("-9")
+            .arg("--")
+            .arg(format!("-{pid}"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+    }
+}
+
+const MAX_CAPTURED_STREAM_BYTES: usize = 1024 * 1024;
+
+fn read_capped<R: Read + Send + 'static>(
+    mut reader: R,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let mut buffer = [0u8; 8192];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => {
+                    if out.len() < MAX_CAPTURED_STREAM_BYTES {
+                        let take = (MAX_CAPTURED_STREAM_BYTES - out.len()).min(count);
+                        out.extend_from_slice(&buffer[..take]);
+                    }
+                }
+            }
+        }
+        out
+    })
+}
+
+struct CapturedRun {
+    stdout: String,
+    stderr: String,
+    code: i32,
+}
+
+/// Synchronous capture with a hard deadline and bounded memory. The reader
+/// threads drain past the cap (discarding) so a chatty child cannot deadlock
+/// on a full pipe, and a timeout terminates the child's whole process group.
+fn run_captured_bounded(
+    mut command: Command,
+    timeout: Duration,
+) -> Result<CapturedRun, String> {
+    use std::time::Instant;
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("failed to start process: {error}"))?;
+    let pid = child.id();
+    let stdout_thread = read_capped(
+        child.stdout.take().ok_or("could not capture run output")?,
+    );
+    let stderr_thread = read_capped(
+        child.stderr.take().ok_or("could not capture run errors")?,
+    );
+
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    kill_process_group(pid);
+                    let _ = child.kill();
+                    break child.wait().ok();
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => return Err(format!("failed to wait for process: {error}")),
+        }
+    };
+
+    let mut stdout = String::from_utf8_lossy(&stdout_thread.join().unwrap_or_default()).into_owned();
+    let mut stderr = String::from_utf8_lossy(&stderr_thread.join().unwrap_or_default()).into_owned();
+    if stdout.len() >= MAX_CAPTURED_STREAM_BYTES {
+        stdout.push_str("\n[talos: stdout truncated at 1 MiB]\n");
+    }
+    if stderr.len() >= MAX_CAPTURED_STREAM_BYTES {
+        stderr.push_str("\n[talos: stderr truncated at 1 MiB]\n");
+    }
+    if timed_out {
+        stderr.push_str(&format!(
+            "\n[talos: process terminated after exceeding the {}s time limit]\n",
+            timeout.as_secs()
+        ));
+    }
+    Ok(CapturedRun {
+        stdout,
+        stderr,
+        code: status.and_then(|s| s.code()).unwrap_or(-1),
+    })
+}
+
+fn run_process_command(lang: &Language, path: &Path, args: &str) -> Result<Command, String> {
+    let base = lang
+        .run_command(path)
+        .ok_or_else(|| format!("{} has no run command configured", lang.name))?;
+    let cmd = append_run_arguments(&base, args)?;
+    Ok(shell_command(&cmd))
 }
 
 fn run_language(lang: &Language, path: &Path) -> Result<RunResult, String> {
-    let mut command = run_process_command(lang, path, "")?;
-    let out = command
-        .output()
+    // SQL runs on Talos's bundled SQLite engine (in-memory, like the
+    // sqlite3 CLI template) so it works with no system sqlite3 binary.
+    if lang.id == "sql" {
+        let script = fs::read_to_string(path)
+            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        let (stdout, stderr, code) = sqlwork::run_sql_memory(&script);
+        return Ok(RunResult {
+            stdout,
+            stderr,
+            code,
+            language: lang.name.clone(),
+        });
+    }
+    let command = run_process_command(lang, path, "")?;
+    let out = run_captured_bounded(command, Duration::from_secs(120))
         .map_err(|e| format!("failed to start run command: {e}"))?;
     Ok(RunResult {
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-        code: out.status.code().unwrap_or(-1),
+        stdout: out.stdout,
+        stderr: out.stderr,
+        code: out.code,
+        language: lang.name.clone(),
+    })
+}
+
+fn remove_build_artifacts(output: &Path) {
+    // Every path here lives under the private temporary output stem, never
+    // beside the user's source. Different toolchains put their intermediates
+    // in sibling files or directories, so clean all known forms.
+    let mut paths = vec![output.to_path_buf()];
+    for suffix in [".classes", ".build", ".fe", ".units", ".o", ".exe", ".jar"] {
+        paths.push(PathBuf::from(format!("{}{suffix}", output.display())));
+    }
+    for path in paths {
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+fn build_language(lang: &Language, path: &Path) -> Result<RunResult, String> {
+    let (cmd, output) = lang.build_plan(path).ok_or_else(|| {
+        format!(
+            "{} is interpreted and has no build step. Use Run instead.",
+            lang.name
+        )
+    })?;
+    let out = run_captured_bounded(shell_command(&cmd), Duration::from_secs(300))
+        .map_err(|e| format!("failed to start build command: {e}"))?;
+    remove_build_artifacts(&output);
+    Ok(RunResult {
+        stdout: out.stdout,
+        stderr: out.stderr,
+        code: out.code,
         language: lang.name.clone(),
     })
 }
@@ -4244,6 +5004,59 @@ fn spawn_interactive_run(
     cleanup_dir: Option<PathBuf>,
     args: &str,
 ) -> Result<(), String> {
+    // SQL: execute on the bundled in-memory engine instead of spawning a
+    // system sqlite3 (same execution as run_language, streamed as events).
+    if lang.id == "sql" {
+        let script_path = path.to_path_buf();
+        let language_name = lang.name.clone();
+        let thread_app = app.clone();
+        let thread_id = run_id.clone();
+        std::thread::spawn(move || {
+            let _ = thread_app.emit(
+                "talos://run-event",
+                RunEvent::Start {
+                    id: thread_id.clone(),
+                    language: language_name,
+                },
+            );
+            let (stdout, stderr, code) = match fs::read_to_string(&script_path) {
+                Ok(script) => sqlwork::run_sql_memory(&script),
+                Err(error) => (
+                    String::new(),
+                    format!("could not read {}: {error}\n", script_path.display()),
+                    -1,
+                ),
+            };
+            if !stdout.is_empty() {
+                let _ = thread_app.emit(
+                    "talos://run-event",
+                    RunEvent::Output {
+                        id: thread_id.clone(),
+                        stream: "stdout".to_string(),
+                        text: stdout,
+                    },
+                );
+            }
+            if !stderr.is_empty() {
+                let _ = thread_app.emit(
+                    "talos://run-event",
+                    RunEvent::Output {
+                        id: thread_id.clone(),
+                        stream: "stderr".to_string(),
+                        text: stderr,
+                    },
+                );
+            }
+            if let Some(dir) = cleanup_dir {
+                let _ = fs::remove_dir_all(&dir);
+            }
+            let _ = thread_app.emit(
+                "talos://run-event",
+                RunEvent::End { id: thread_id, code },
+            );
+        });
+        return Ok(());
+    }
     let mut command = run_process_command(lang, path, args)?;
     command
         .stdin(Stdio::piped())
@@ -4270,6 +5083,15 @@ fn spawn_interactive_run(
         .map_err(|e| format!("run input state lock failed: {e}"))?
         .insert(run_id.clone(), stdin);
 
+    // Shared handle so run_stop can terminate this process (and its group)
+    // while the wait thread below polls for exit.
+    let shared_child = Arc::new(Mutex::new(child));
+    ACTIVE_RUN_CHILDREN
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .map_err(|e| format!("run process state lock failed: {e}"))?
+        .insert(run_id.clone(), shared_child.clone());
+
     let _ = app.emit(
         "talos://run-event",
         RunEvent::Start {
@@ -4288,12 +5110,25 @@ fn spawn_interactive_run(
     let wait_app = app.clone();
     let wait_id = run_id;
     std::thread::spawn(move || {
-        let code = child
-            .wait()
-            .map(|status| status.code().unwrap_or(-1))
-            .unwrap_or(-1);
+        let code = loop {
+            let status = {
+                let mut locked = shared_child.lock().unwrap_or_else(|e| e.into_inner());
+                locked.try_wait()
+            };
+            match status {
+                Ok(Some(status)) => break status.code().unwrap_or(-1),
+                Ok(None) => std::thread::sleep(Duration::from_millis(15)),
+                Err(_) => break -1,
+            }
+        };
         if let Ok(mut runs) = active_run_stdin_map().lock() {
             runs.remove(&wait_id);
+        }
+        if let Ok(mut children) = ACTIVE_RUN_CHILDREN
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+        {
+            children.remove(&wait_id);
         }
         if let Some(dir) = cleanup_dir {
             let _ = fs::remove_dir_all(&dir);
@@ -4335,12 +5170,10 @@ fn temporary_run_dir() -> Result<PathBuf, String> {
 }
 
 fn languages_dirs(resource_dir: Option<&Path>) -> Vec<PathBuf> {
+    // Priority order: bundled directories first, the caller-supplied
+    // TALOS_LANG_DIR last. A plugin/extension directory may add languages but
+    // must never shadow, hijack, or disable a bundled one.
     let mut dirs = Vec::new();
-    if let Ok(directory) = std::env::var("TALOS_LANG_DIR")
-        && !directory.trim().is_empty()
-    {
-        dirs.push(PathBuf::from(directory));
-    }
     if let Some(resource_dir) = resource_dir {
         dirs.push(resource_dir.join("languages"));
     }
@@ -4349,6 +5182,11 @@ fn languages_dirs(resource_dir: Option<&Path>) -> Vec<PathBuf> {
     // Development checkouts only. Release builds use the bundled resource dir.
     #[cfg(debug_assertions)]
     dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../languages"));
+    if let Ok(directory) = std::env::var("TALOS_LANG_DIR")
+        && !directory.trim().is_empty()
+    {
+        dirs.push(PathBuf::from(directory));
+    }
     dirs
 }
 
@@ -4357,22 +5195,39 @@ fn enabled_extension_languages() -> Result<Vec<Language>, String> {
     if !directory.exists() {
         return Ok(Vec::new());
     }
-    let state = read_extension_state()?;
-    let entries = fs::read_dir(&directory)
-        .map_err(|error| format!("could not read extension languages: {error}"))?;
+    // Extension state is user-writable cache, never a single point of failure:
+    // a corrupt state file means "no extensions enabled", not "bundled
+    // languages stop resolving".
+    let state = read_extension_state().unwrap_or_default();
+    Ok(load_enabled_extension_languages(&directory, &state))
+}
+
+/// Loads explicitly enabled+approved extension languages, skipping every
+/// broken entry individually. Extension configs get the same core validation
+/// as bundled ones, and duplicate ids/extensions are first-wins in sorted
+/// filename order — one corrupt pack can neither break resolution for other
+/// files nor hijack another extension's language.
+fn load_enabled_extension_languages(
+    directory: &Path,
+    state: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<Language> {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path.extension().and_then(|extension| extension.to_str()) == Some("json")
+        })
+        .collect();
+    paths.sort();
+
     let mut languages = Vec::new();
-    for entry in entries {
-        let entry =
-            entry.map_err(|error| format!("could not read extension language entry: {error}"))?;
-        let path = entry.path();
-        if !entry
-            .file_type()
-            .map_err(|error| format!("could not inspect {}: {error}", path.display()))?
-            .is_file()
-            || path.extension().and_then(|extension| extension.to_str()) != Some("json")
-        {
-            continue;
-        }
+    let mut ids = std::collections::HashSet::new();
+    let mut extensions = std::collections::HashSet::new();
+    for path in paths {
         let id = path
             .file_stem()
             .and_then(|stem| stem.to_str())
@@ -4395,22 +5250,29 @@ fn enabled_extension_languages() -> Result<Vec<Language>, String> {
         if !enabled || !approved {
             continue;
         }
-        let contents = fs::read_to_string(&path)
-            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-        let language: Language = serde_json::from_str(&contents)
-            .map_err(|error| format!("invalid extension language {}: {error}", path.display()))?;
+        let Ok(contents) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(language) = serde_json::from_str::<Language>(&contents) else {
+            continue;
+        };
+        if language.validate().is_err() || ids.contains(&language.id) {
+            continue;
+        }
+        let normalized: Vec<String> = language
+            .extensions
+            .iter()
+            .map(|extension| extension.to_ascii_lowercase())
+            .collect();
+        if normalized.iter().any(|extension| extensions.contains(extension)) {
+            continue;
+        }
+        ids.insert(language.id.clone());
+        extensions.extend(normalized);
         languages.push(language);
     }
     languages.sort_by(|left, right| left.id.cmp(&right.id));
-    Ok(languages)
-}
-
-/// Runs a file using the command template from the bundled languages folder,
-/// then explicitly enabled language extensions.
-#[tauri::command]
-async fn run_file(app: tauri::AppHandle, path: String) -> Result<RunResult, String> {
-    let resources = app.path().resource_dir().ok();
-    run_file_impl(resources.as_deref(), path).await
+    languages
 }
 
 pub(crate) fn resolve_language_for_path(
@@ -4504,23 +5366,9 @@ fn write_temporary_source(lang: &Language, source: String) -> Result<(PathBuf, P
     Ok((dir, path))
 }
 
-async fn run_file_impl(resource_dir: Option<&Path>, path: String) -> Result<RunResult, String> {
-    let p = Path::new(&path);
-    let lang = resolve_language_for_path(resource_dir, p)?;
-    run_language(&lang, p)
-}
-
-#[tauri::command]
-fn run_source(
-    app: tauri::AppHandle,
-    source: String,
-    language_id: Option<String>,
-    file_name: Option<String>,
-) -> Result<RunResult, String> {
-    let resources = app.path().resource_dir().ok();
-    run_source_impl(resources.as_deref(), &source, language_id.as_deref(), file_name.as_deref())
-}
-
+// Sync (non-interactive) source execution: kept for tests and as the
+// simplest embedding of run_language; the UI uses the interactive variant.
+#[allow(dead_code)]
 fn run_source_impl(
     resource_dir: Option<&Path>,
     source: &str,
@@ -4531,6 +5379,35 @@ fn run_source_impl(
     let (dir, path) = write_temporary_source(&lang, source.to_string())?;
     let result = run_language(&lang, &path);
     fs::remove_dir_all(&dir).map_err(|e| format!("could not remove temporary run files: {e}"))?;
+    result
+}
+
+/// Compiles a saved file with the language's configured build template.
+#[tauri::command]
+fn build_file(app: tauri::AppHandle, path: String) -> Result<RunResult, String> {
+    let resources = app.path().resource_dir().ok();
+    let p = Path::new(&path);
+    let lang = resolve_language_for_path(resources.as_deref(), p)?;
+    build_language(&lang, p)
+}
+
+/// Compiles unsaved editor contents with the language's build template.
+#[tauri::command]
+fn build_source(
+    app: tauri::AppHandle,
+    source: String,
+    language_id: Option<String>,
+    file_name: Option<String>,
+) -> Result<RunResult, String> {
+    let resources = app.path().resource_dir().ok();
+    let lang = resolve_language_for_source(
+        resources.as_deref(),
+        language_id.as_deref(),
+        file_name.as_deref(),
+    )?;
+    let (dir, path) = write_temporary_source(&lang, source)?;
+    let result = build_language(&lang, &path);
+    let _ = fs::remove_dir_all(&dir);
     result
 }
 
@@ -4600,6 +5477,34 @@ fn run_write_stdin(id: String, text: String) -> Result<(), String> {
         .write_all(text.as_bytes())
         .and_then(|_| stdin.flush())
         .map_err(|e| format!("could not send run input: {e}"))
+}
+
+/// Stops an interactive run by id: closes its stdin and terminates its whole
+/// process group. Unknown or already-finished ids are a no-op. The wait
+/// thread still emits the terminal End event for the id.
+#[tauri::command]
+fn run_stop(id: String) -> Result<(), String> {
+    if !valid_run_id(&id) {
+        return Err("invalid run identifier".into());
+    }
+    if let Ok(mut runs) = active_run_stdin_map().lock() {
+        runs.remove(&id);
+    }
+    let child_entry = active_run_children()
+        .lock()
+        .map_err(|e| format!("run process state lock failed: {e}"))?
+        .get(&id)
+        .cloned();
+    if let Some(child) = child_entry {
+        let pid = {
+            let locked = child.lock().unwrap_or_else(|e| e.into_inner());
+            locked.id()
+        };
+        kill_process_group(pid);
+        let mut locked = child.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = locked.kill();
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -4816,6 +5721,136 @@ mod tests {
             }
         });
         assert!(validate_extension_manifest(&unsupported, "lang-test", "1.0.0").is_err());
+    }
+
+    #[test]
+    fn language_manifests_must_pass_core_validation() {
+        let manifest = |run: &str| {
+            serde_json::json!({
+                "id": "lang-test",
+                "name": "Test Language",
+                "kind": "language",
+                "version": "1.0.0",
+                "language": {
+                    "id": "test",
+                    "name": "Test",
+                    "extensions": [".test"],
+                    "run": run,
+                    "build": null,
+                    "paths": []
+                }
+            })
+        };
+        assert!(validate_extension_manifest(&manifest("runner {file}"), "lang-test", "1.0.0").is_ok());
+        // A run template that never consumes the file, or smuggles a second
+        // shell line past validation, is rejected at install time.
+        assert!(validate_extension_manifest(&manifest("echo nope"), "lang-test", "1.0.0").is_err());
+        assert!(validate_extension_manifest(&manifest("runner {file}\nrm -rf /"), "lang-test", "1.0.0").is_err());
+    }
+
+    #[test]
+    fn enabled_extension_languages_skip_broken_entries_individually() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "talos-ext-langs-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let approved = |enabled: bool| {
+            serde_json::json!({
+                "enabled": enabled,
+                "permissions": ["process.execution"]
+            })
+        };
+        let write = |name: &str, value: serde_json::Value| {
+            fs::write(dir.join(name), value.to_string()).unwrap();
+        };
+        write(
+            "good.json",
+            serde_json::json!({
+                "id": "good", "name": "Good", "extensions": [".good"],
+                "run": "good {file}", "build": null, "paths": []
+            }),
+        );
+        fs::write(dir.join("broken.json"), "{not json").unwrap();
+        write(
+            "badrun.json",
+            serde_json::json!({
+                "id": "badrun", "name": "Bad Run", "extensions": [".badrun"],
+                "run": "echo nope", "build": null, "paths": []
+            }),
+        );
+        write(
+            "disabled.json",
+            serde_json::json!({
+                "id": "disabled", "name": "Disabled", "extensions": [".disabled"],
+                "run": "disabled {file}", "build": null, "paths": []
+            }),
+        );
+        write(
+            "stealer.json",
+            serde_json::json!({
+                "id": "stealer", "name": "Stealer", "extensions": [".GOOD"],
+                "run": "stealer {file}", "build": null, "paths": []
+            }),
+        );
+        write(
+            "impostor.json",
+            serde_json::json!({
+                "id": "good", "name": "Impostor", "extensions": [".impostor"],
+                "run": "impostor {file}", "build": null, "paths": []
+            }),
+        );
+        let state: serde_json::Map<String, serde_json::Value> = serde_json::json!({
+            "good": approved(true),
+            "broken": approved(true),
+            "badrun": approved(true),
+            "disabled": approved(false),
+            "stealer": approved(true),
+            "impostor": approved(true),
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+
+        let languages = load_enabled_extension_languages(&dir, &state);
+        assert_eq!(languages.len(), 1);
+        assert_eq!(languages[0].id, "good");
+        assert!(load_enabled_extension_languages(&dir.join("missing"), &state).is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn bounded_capture_enforces_timeout_and_output_caps() {
+        let started = std::time::Instant::now();
+        let timed = run_captured_bounded(
+            shell_command("sleep 30"),
+            Duration::from_millis(300),
+        )
+        .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(timed.code, -1);
+        assert!(timed.stderr.contains("time limit"), "stderr: {}", timed.stderr);
+
+        let capped = run_captured_bounded(
+            shell_command("head -c 2000000 /dev/zero | tr '\\0' 'x'"),
+            Duration::from_secs(20),
+        )
+        .unwrap();
+        assert_eq!(capped.code, 0);
+        assert!(capped.stdout.contains("truncated at 1 MiB"));
+        assert!(capped.stdout.len() <= MAX_CAPTURED_STREAM_BYTES + 64);
+
+        let ok = run_captured_bounded(
+            shell_command("printf hello"),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert_eq!(ok.code, 0);
+        assert_eq!(ok.stdout, "hello");
     }
 
     #[test]
@@ -5561,6 +6596,230 @@ mod tests {
     }
 
     #[test]
+    fn language_registry_cache_notices_edited_configs_without_restart() {
+        let dir = std::env::temp_dir().join(format!(
+            "talos-lang-cache-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let good = |name: &str, run: &str| {
+            format!(
+                "{{\"id\":\"good\",\"name\":\"{name}\",\"extensions\":[\".good\"],\"run\":\"{run} {{file}}\",\"build\":null,\"paths\":[]}}"
+            )
+        };
+        fs::write(dir.join("good.json"), good("Good", "good")).unwrap();
+        let first = cached_language_registry(&dir).expect("initial registry loads");
+        assert_eq!(first.by_id("good").unwrap().run.as_deref(), Some("good {file}"));
+
+        // Steady state: same fingerprint serves the identical Arc.
+        let again = cached_language_registry(&dir).expect("cached registry");
+        assert!(Arc::ptr_eq(&first, &again));
+
+        // Editing the config (different size + mtime) invalidates the entry.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        fs::write(dir.join("good.json"), good("Better", "better-runner")).unwrap();
+        let reloaded = cached_language_registry(&dir).expect("reloaded registry");
+        assert!(!Arc::ptr_eq(&first, &reloaded));
+        assert_eq!(
+            reloaded.by_id("good").unwrap().run.as_deref(),
+            Some("better-runner {file}")
+        );
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn windows_shell_prefers_posix_bash_over_cmd() {
+        let bash = PathBuf::from("C:\\Program Files\\Git\\bin\\bash.exe");
+        let (program, args) = windows_shell_args("python3 \"a b.py\"", Some(bash.clone()), None);
+        assert_eq!(program, bash);
+        assert_eq!(args, vec!["-c", "python3 \"a b.py\""]);
+
+        let sh = PathBuf::from("sh.exe");
+        let (program, args) = windows_shell_args("echo hi", None, Some(sh.clone()));
+        assert_eq!(program, sh);
+        assert_eq!(args, vec!["-c", "echo hi"]);
+
+        let (program, args) = windows_shell_args("echo hi", None, None);
+        assert_eq!(program, PathBuf::from("cmd"));
+        assert_eq!(args, vec!["/S", "/C", "\"echo hi\""]);
+    }
+
+    #[test]
+    fn replace_workspace_text_respects_preview_counts() {
+        let root = std::env::temp_dir().join(format!(
+            "talos-replace-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let a = root.join("a.txt");
+        let b = root.join("b.txt");
+        fs::write(&a, "foo bar foo\n").unwrap();
+        fs::write(&b, "nothing here\n").unwrap();
+
+        let results = replace_workspace_text_at(
+            root.to_str().unwrap(),
+            &[],
+            false,
+            false,
+            &[
+                ReplaceFileRequest {
+                    path: a.to_string_lossy().into_owned(),
+                    search: "foo".into(),
+                    replacement: "baz".into(),
+                    expected: 2,
+                },
+                ReplaceFileRequest {
+                    path: b.to_string_lossy().into_owned(),
+                    search: "foo".into(),
+                    replacement: "baz".into(),
+                    expected: 1,
+                },
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].replaced, 2);
+        assert!(!results[0].skipped);
+        assert_eq!(fs::read_to_string(&a).unwrap(), "baz bar baz\n");
+        assert!(results[1].skipped);
+        assert!(results[1].reason.clone().unwrap().contains("expected 1"));
+        assert_eq!(fs::read_to_string(&b).unwrap(), "nothing here\n");
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn git_blame_parses_porcelain_output() {
+        let root = std::env::temp_dir().join(format!(
+            "talos-git-blame-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let run = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .output()
+                .expect("git must be available for blame tests");
+            assert!(output.status.success(), "git {:?} failed", args);
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "talos@example.com"]);
+        run(&["config", "user.name", "Talos Dev"]);
+        fs::write(root.join("f.txt"), "first line\nsecond line\n").unwrap();
+        run(&["add", "f.txt"]);
+        run(&["commit", "-q", "-m", "initial"]);
+
+        let root_text = root.to_string_lossy().into_owned();
+        let lines = tauri::async_runtime::block_on(git_blame(root_text, "f.txt".into())).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].line, 1);
+        assert_eq!(lines[0].author, "Talos Dev");
+        assert_eq!(lines[0].commit.len(), 40);
+        assert_eq!(lines[1].summary, "initial");
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn project_sources_skip_generated_output_without_warnings() {
+        let root = std::env::temp_dir().join(format!(
+            "talos-gen-skip-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let src_dir = root.join("src");
+        let gen_dir = root.join("target").join("build").join("out");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&gen_dir).unwrap();
+        let good = src_dir.join("a.js");
+        fs::write(&good, "import './b.js';\n").unwrap();
+        // Oversized generated bundle and a non-UTF-8 generated asset under
+        // target/: both must be skipped silently (no warnings, no sources).
+        let big = gen_dir.join("bundle.js");
+        fs::write(&big, "x".repeat(300 * 1024)).unwrap();
+        let bad = gen_dir.join("asset.mjs");
+        fs::write(&bad, [0xff, 0xfe, 0x00, 0x01]).unwrap();
+
+        let paths = [good, big, bad]
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        let loaded = read_project_sources(root.to_str().unwrap(), &paths).unwrap();
+        assert_eq!(loaded.sources.len(), 1);
+        assert!(loaded.sources[0].path.ends_with("a.js"));
+        assert!(loaded.warnings.is_empty(), "warnings: {:?}", loaded.warnings);
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn ensure_opencode_server_starts_once_and_reuses() {
+        if find_on_path("opencode").is_none() && find_on_path("opencode.exe").is_none() {
+            let error = ensure_opencode_server(None).expect_err("missing binary must error");
+            assert!(error.contains("not installed"), "unexpected error: {error}");
+            return;
+        }
+        let first = ensure_opencode_server(None).expect("server should start");
+        assert!(first.contains("/auth/connect/"), "unexpected url: {first}");
+        assert!(first.starts_with("http://127.0.0.1:"), "unexpected url: {first}");
+        // Each ensure mints a fresh single-use code for the same server.
+        let second = ensure_opencode_server(None).expect("server should be reused");
+        assert_ne!(first, second);
+        assert_eq!(
+            first.rsplit('/').count(),
+            second.rsplit('/').count(),
+            "both urls should be connect urls"
+        );
+        kill_opencode_server();
+    }
+
+    #[test]
+    fn command_on_path_only_allows_known_ai_clis() {
+        assert!(!command_on_path(String::new()));
+        assert!(!command_on_path("definitely-not-an-allowed-tool-xyz".into()));
+        assert!(!command_on_path("../../etc/passwd".into()));
+    }
+
+    #[test]
+    fn path_kind_classifies_files_and_directories() {
+        let root = std::env::temp_dir().join(format!(
+            "talos-path-kind-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.txt");
+        fs::write(&file, "x").unwrap();
+        assert_eq!(path_kind(root.to_string_lossy().into_owned()).as_deref(), Some("directory"));
+        assert_eq!(path_kind(file.to_string_lossy().into_owned()).as_deref(), Some("file"));
+        assert_eq!(path_kind(root.join("missing").to_string_lossy().into_owned()), None);
+        assert_eq!(path_kind(String::new()), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn git_toplevel_resolves_a_nested_workspace() {
         let root = std::env::temp_dir().join(format!(
             "talos-git-root-{}-{}",
@@ -5610,7 +6869,7 @@ mod tests {
     }
 
     #[test]
-    fn git_toplevel_reuses_cached_resolution() {
+    fn git_toplevel_cache_invalidates_when_repo_disappears() {
         let root = std::env::temp_dir().join(format!(
             "talos-git-cache-{}-{}",
             std::process::id(),
@@ -5630,12 +6889,13 @@ mod tests {
 
         let root_text = root.to_string_lossy().into_owned();
         let first = git_toplevel(&root_text).unwrap();
-        // The second lookup must be served from the cache: the repository
-        // metadata is gone, but the resolved root remains valid for commands.
+        assert_eq!(first, fs::canonicalize(&root).unwrap());
+        // While `.git` exists the cached resolution is reused...
+        assert_eq!(git_toplevel(&root_text).unwrap(), first);
+        // ...but once the repository metadata is gone the entry is evicted
+        // and re-resolution fails cleanly instead of serving a stale root.
         fs::remove_dir_all(root.join(".git")).unwrap();
-        let second = git_toplevel(&root_text).unwrap();
-        assert_eq!(first, second);
-        assert_eq!(second, fs::canonicalize(&root).unwrap());
+        assert!(git_toplevel(&root_text).is_err());
 
         fs::remove_dir_all(root).unwrap();
     }
@@ -5823,19 +7083,23 @@ pub fn run() {
             write_file,
             write_file_bytes,
             startup_file,
+            path_kind,
+            command_on_path,
+            ensure_opencode_server,
             create_window,
             take_window_context,
-            is_android,
             scan_project,
             list_project_directory,
             workspace_entry_metadata,
             search_workspace_text,
+            replace_workspace_text,
+            run_project_command,
+            format_document_text,
             sentinel_list_files,
             sentinel_tool_version,
             sentinel_run_tool,
             list_recent_workspaces,
             remember_workspace,
-            clear_recent_workspaces,
             create_project_file,
             create_project_folder,
             rename_project_entry,
@@ -5848,6 +7112,10 @@ pub fn run() {
             watch_project,
             stop_project_watch,
             git_status,
+            git_stash_list,
+            git_stash_push,
+            git_stash_pop,
+            git_blame,
             git_repo_info,
             git_branches,
             git_checkout,
@@ -5875,7 +7143,6 @@ pub fn run() {
             settings_read,
             settings_write,
             chronicle::chronicle_status,
-            chronicle::chronicle_settings,
             chronicle::chronicle_set_settings,
             chronicle::chronicle_index_start,
             chronicle::chronicle_index_cancel,
@@ -5883,9 +7150,7 @@ pub fn run() {
             chronicle::chronicle_search,
             chronicle::chronicle_timeline,
             chronicle::chronicle_decisions,
-            chronicle::chronicle_record_decision,
             chronicle::chronicle_observe,
-            chronicle::chronicle_set_decision_status,
             default_registry,
             ext_list,
             ext_install,
@@ -5893,11 +7158,18 @@ pub fn run() {
             ext_rollback,
             ext_remove,
             ext_check_dependencies,
-            run_file,
-            run_source,
+            build_file,
+            build_source,
             run_file_interactive,
             run_source_interactive,
             run_write_stdin,
+            run_stop,
+            sqlwork::sql_open,
+            sqlwork::sql_create,
+            sqlwork::sql_query,
+            sqlwork::sql_update_cell,
+            sqlwork::sql_insert_row,
+            sqlwork::sql_delete_row,
             terminal::platform::terminal_open,
             terminal::platform::terminal_write,
             terminal::platform::terminal_resize,
@@ -5912,8 +7184,13 @@ pub fn run() {
                 arm_close_watchdog();
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Talos");
+        .build(tauri::generate_context!())
+        .expect("error while building Talos")
+        .run(|_app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                kill_opencode_server();
+            }
+        });
 }
 
 #[cfg(test)]

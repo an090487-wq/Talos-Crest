@@ -1,0 +1,8 @@
+{
+  "id": "r",
+  "name": "R",
+  "extensions": [".r"],
+  "run": "Rscript {file}",
+  "build": null,
+  "paths": []
+}

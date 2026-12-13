@@ -120,7 +120,7 @@ interface FileDecoration {
   warnings: number;
 }
 
-const DEFAULT_EXCLUSIONS = [".git", "node_modules", "__pycache__", "dist", "build", ".venv", "vendor"];
+const DEFAULT_EXCLUSIONS = [".git", "node_modules", "__pycache__", "dist", "build", ".venv", "vendor", "target"];
 const NS = "http://www.w3.org/2000/svg";
 const ROW_HEIGHT = 44;
 const NODE_WIDTH = 206;
@@ -406,6 +406,23 @@ function svg<K extends keyof SVGElementTagNameMap>(
   return element;
 }
 
+/**
+ * Condense a graph label only when it would overflow its node. Forcing
+ * textLength unconditionally stretches glyphs (textLength is a target
+ * width, not a maximum), which made every node label look smeared wide.
+ */
+function fitSvgLabel(label: SVGElement, text: string, maxLength: number, zoom: number): void {
+  if (text.length * 6.6 * zoom > maxLength) {
+    label.setAttribute("textLength", String(maxLength));
+    label.setAttribute("lengthAdjust", "spacingAndGlyphs");
+  }
+}
+
+// Talos's own inline glyphs for Explorer create actions (line style to
+// match the pane's text glyphs; not borrowed from any other editor's set).
+const NEW_FILE_ICON = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.5h4.5L12 5v9.5H4z"/><path d="M8.5 1.5V5H12"/><path d="M8 8v4M6 10h4"/></svg>`;
+const NEW_FOLDER_ICON = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 4.8a1 1 0 0 1 1-1h2.7l1.6 1.9h6.7a1 1 0 0 1 1 1v5.1a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/><path d="M8 8.3v2.8M6.6 9.7h2.8"/></svg>`;
+
 function moveGraphFocus(canvas: SVGSVGElement, index: number, event: KeyboardEvent) {
   const delta = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
   if (!delta) return;
@@ -681,12 +698,12 @@ function writableProject(action: string): boolean {
   return false;
 }
 
-async function createEntry(kind: "file" | "directory") {
+async function createEntry(kind: "file" | "directory", parentEntry?: ProjectEntry) {
   if (!scan) {
     setMessage("Open a project folder before creating a file or folder.", true);
     return;
   }
-  const entry = selectedEntry();
+  const entry = parentEntry ?? selectedEntry();
   const name = validEntryName(await askText(`New ${kind}`, {
     message: `Enter a name for the new ${kind}.`,
     placeholder: kind === "file" ? "example.py" : "folder-name",
@@ -750,8 +767,8 @@ async function createEntry(kind: "file" | "directory") {
   }
 }
 
-export function createExplorerEntry(kind: "file" | "directory"): Promise<void> {
-  return createEntry(kind);
+export function createExplorerEntry(kind: "file" | "directory", parentPath?: string): Promise<void> {
+  return createEntry(kind, parentPath ? entryByPath.get(parentPath) : undefined);
 }
 
 async function renameSelected() {
@@ -1197,6 +1214,29 @@ function renderFileTree() {
         row.appendChild(badge);
       }
     }
+    if (entry.kind === "directory") {
+      // Hover actions: create inside this folder without toggling it.
+      const actions = document.createElement("span");
+      actions.className = "arch-tree-row-actions";
+      const rowActions: Array<["file" | "directory", string, string]> = [
+        ["file", NEW_FILE_ICON, "New File"],
+        ["directory", NEW_FOLDER_ICON, "New Folder"],
+      ];
+      for (const [actionKind, icon, label] of rowActions) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "arch-tree-row-action";
+        button.innerHTML = icon;
+        button.title = `${label} in ${entry.name}`;
+        button.setAttribute("aria-label", `${label} in ${entry.name}`);
+        button.addEventListener("click", (event) => {
+          event.stopPropagation();
+          void createEntry(actionKind, entry);
+        });
+        actions.appendChild(button);
+      }
+      row.appendChild(actions);
+    }
     row.addEventListener("click", () => {
       selectedPath = entry.path;
       for (const previous of tree.querySelectorAll(".arch-tree-row.selected")) {
@@ -1205,7 +1245,12 @@ function renderFileTree() {
       row.classList.add("selected");
       renderDetails();
       focusTreeRow(index);
-      if (entry.kind === "file" && onOpenFile) {
+      if (entry.kind === "directory") {
+        // Single click expands/collapses folders (like every file manager);
+        // previously only the small chevron or a double-click did, which
+        // reads as "the folder contents are missing".
+        void toggleDirectory(entry, index);
+      } else if (onOpenFile) {
         void onOpenFile(entry.path)
           .then(() => rememberRecent(entry.path))
           .catch((error) => reportOpenError(entry.name, error));
@@ -1213,7 +1258,6 @@ function renderFileTree() {
     });
     row.addEventListener("dblclick", () => {
       if (entry.kind === "file") void openSelected();
-      else if (entry.kind === "directory") void toggleDirectory(entry, index);
     });
     row.addEventListener("contextmenu", (event) => showEntryContextMenu(event, entry));
     row.addEventListener("keydown", (event) => {
@@ -1443,8 +1487,7 @@ function renderGraph() {
       class: "arch-label",
       "font-size": String(12 * zoom),
     }, title);
-    label.setAttribute("textLength", String(Math.min(nodeWidth - (titleX - x) - 10 * zoom, title.length * 7 * zoom)));
-    label.setAttribute("lengthAdjust", "spacingAndGlyphs");
+    fitSvgLabel(label, title, nodeWidth - (titleX - x) - 10 * zoom, zoom);
     group.appendChild(label);
 
     group.addEventListener("click", (event) => {
@@ -1534,16 +1577,32 @@ function renderDependencyGraph() {
   defs.appendChild(marker);
   canvas.appendChild(defs);
 
+  // Draw an edge whenever either endpoint is on screen. Requiring both
+  // endpoints in the visible window hid almost every connection in a long
+  // sorted list; an off-screen endpoint is clamped to the pane edge so the
+  // line visibly enters/exits toward the hidden file (arrow only at a real
+  // node, never at a clamped edge).
+  const bulgeX = Math.min(width - 16, 26 + nodeWidth + 110 * zoom);
   for (const edge of dependencyResult?.edges ?? []) {
     const from = indexByPath.get(normalizedPath(edge.from));
     const to = indexByPath.get(normalizedPath(edge.to));
-    if (from === undefined || to === undefined || from < first || from >= last || to < first || to >= last) continue;
-    const y1 = from * rowHeight - scrollTop + rowHeight / 2;
-    const y2 = to * rowHeight - scrollTop + rowHeight / 2;
+    if (from === undefined || to === undefined) continue;
+    const fromVisible = from >= first && from < last;
+    const toVisible = to >= first && to < last;
+    if (!fromVisible && !toVisible) continue;
+    const clampY = (value: number) => Math.max(0, Math.min(canvasHeight, value));
+    const y1 = clampY(from * rowHeight - scrollTop + rowHeight / 2);
+    const y2 = clampY(to * rowHeight - scrollTop + rowHeight / 2);
+    const nodeRightX = 26 + nodeWidth;
+    // Both ends visible: smooth curve. Either end off-screen: angular exit
+    // to the pane edge — a clamped Bézier curls into a hook at the border.
+    const d = fromVisible && toVisible
+      ? `M ${nodeRightX} ${y1} C ${bulgeX} ${y1}, ${bulgeX} ${y2}, ${nodeRightX} ${y2}`
+      : `M ${nodeRightX} ${y1} L ${bulgeX} ${y1} L ${bulgeX} ${y2} L ${nodeRightX} ${y2}`;
     const path = svg("path", {
-      d: `M ${26 + nodeWidth} ${y1} C ${width - 20} ${y1}, ${width - 20} ${y2}, ${26 + nodeWidth} ${y2}`,
+      d,
       class: `arch-edge dependency-edge ${edge.circular ? "circular" : ""} ${normalizedPath(selectedPath) === edge.from || normalizedPath(selectedPath) === edge.to ? "connected" : ""}`,
-      "marker-end": "url(#arch-arrow)",
+      ...(toVisible ? { "marker-end": "url(#arch-arrow)" } : {}),
     });
     canvas.appendChild(path);
   }
@@ -1574,14 +1633,14 @@ function renderDependencyGraph() {
       class: "arch-icon file",
       "font-size": String(9 * zoom),
     }, entry ? entryIcon(entry) : "FILE"));
+    const labelText = path.slice((scan?.root.length ?? 0) + 1);
     const label = svg("text", {
       x: String(72 * zoom),
       y: String(y + 21 * zoom),
       class: "arch-label",
       "font-size": String(12 * zoom),
-    }, path.slice((scan?.root.length ?? 0) + 1));
-    label.setAttribute("textLength", String(Math.min(nodeWidth - 90 * zoom, path.length * 7 * zoom)));
-    label.setAttribute("lengthAdjust", "spacingAndGlyphs");
+    }, labelText);
+    fitSvgLabel(label, labelText, nodeWidth - 90 * zoom, zoom);
     group.appendChild(label);
     group.addEventListener("click", () => {
       selectedPath = path;
@@ -1606,7 +1665,7 @@ function renderDependencyGraph() {
   $("arch-summary").textContent = analysisBusy
     ? "Analyzing supported source files…"
     : result
-      ? `${result.analyzedFiles} files analyzed · ${result.edges.length} local dependencies · ${result.edges.filter((edge) => edge.circular).length} circular edges · ${result.unresolved.length} unresolved relative imports`
+      ? `${result.analyzedFiles} files analyzed · ${result.edges.length} local dependencies · ${result.edges.filter((edge) => edge.circular).length} circular edges · ${result.unresolved.length} unresolved relative imports · select a file, then Focus, to highlight only its connections`
       : "Choose Dependencies to analyze project imports.";
   $("arch-export").toggleAttribute("disabled", paths.length === 0);
   $("arch-export-png").toggleAttribute("disabled", paths.length === 0);
@@ -1729,14 +1788,14 @@ function renderArchitectureGraph() {
         "font-size": String(12 * zoom),
       }, expandedComponents.has(row.id) ? "▾" : "▸"));
     }
+    const labelText = row.kind === "component" ? `${row.label} · ${row.component?.files.length ?? 0}` : row.label;
     const label = svg("text", {
       x: String(x + (row.kind === "component" ? 60 : 42) * zoom),
       y: String(y + 21 * zoom),
       class: "arch-label",
       "font-size": String(12 * zoom),
-    }, row.kind === "component" ? `${row.label} · ${row.component?.files.length ?? 0}` : row.label);
-    label.setAttribute("textLength", String(Math.min(nodeWidth - 72 * zoom, row.label.length * 7 * zoom)));
-    label.setAttribute("lengthAdjust", "spacingAndGlyphs");
+    }, labelText);
+    fitSvgLabel(label, labelText, nodeWidth - 72 * zoom, zoom);
     group.appendChild(label);
     group.addEventListener("click", (event) => {
       if (row.kind === "component") {
@@ -1940,6 +1999,21 @@ async function loadInsights() {
     : requested === "sandbox" ? manifestSet !== null
     : debtReport !== null;
   if (ready) return;
+  // Same partial-scan trap as dependency analysis: load the full tree first.
+  if (scan.lazy) {
+    insightBusy = true;
+    const loaded = await ensureFullScan().catch(() => false);
+    insightBusy = false;
+    if (!loaded || !scan || scan.lazy) {
+      if (insightRefreshPending) {
+        insightRefreshPending = false;
+        void loadInsights();
+      }
+      return;
+    }
+    insightRefreshPending = false;
+    return loadInsights();
+  }
   insightBusy = true;
   insightRefreshPending = false;
   setMessage("Analyzing project files locally…");
@@ -2101,6 +2175,57 @@ async function findInWorkspace() {
         if (onOpenFile) void onOpenFile(match.path);
       });
       summary.appendChild(row);
+    }
+    if (matches.length) {
+      const replaceRow = document.createElement("div");
+      replaceRow.className = "workspace-search-replace";
+      const replaceInput = document.createElement("input");
+      replaceInput.type = "text";
+      replaceInput.placeholder = "Replace with…";
+      replaceInput.setAttribute("aria-label", "Replacement text");
+      const replaceButton = document.createElement("button");
+      replaceButton.type = "button";
+      replaceButton.textContent = "Replace all";
+      replaceButton.addEventListener("click", () => {
+        void (async () => {
+          const replacement = replaceInput.value;
+          const counts = new Map<string, number>();
+          for (const match of matches) counts.set(match.path, (counts.get(match.path) ?? 0) + 1);
+          const files = [...counts.entries()].map(([path, expected]) => ({
+            path,
+            search: query,
+            replacement,
+            expected,
+          }));
+          replaceButton.disabled = true;
+          try {
+            const results = await invoke<Array<{ path: string; replaced: number; skipped: boolean; reason: string | null }>>(
+              "replace_workspace_text",
+              {
+                root: snapshot.root,
+                exclusions: currentExclusions(),
+                showHidden,
+                showIgnored,
+                files,
+              },
+            );
+            const done = results.filter((result) => !result.skipped);
+            const skipped = results.filter((result) => result.skipped);
+            const total = done.reduce((sum, result) => sum + result.replaced, 0);
+            let message = `Replaced ${total} occurrence${total === 1 ? "" : "s"} in ${done.length} file${done.length === 1 ? "" : "s"} (exact-case matches of the preview).`;
+            if (skipped.length) {
+              message += ` Skipped ${skipped.length}: ${skipped.slice(0, 3).map((r) => `${relativePath(r.path)} (${r.reason ?? "unknown"})`).join("; ")}`;
+            }
+            setMessage(message, skipped.length > 0);
+          } catch (error) {
+            setMessage(`Replace failed: ${String(error)}`, true);
+          } finally {
+            replaceButton.disabled = false;
+          }
+        })();
+      });
+      replaceRow.append(replaceInput, replaceButton);
+      summary.appendChild(replaceRow);
     }
     if (!matches.length) summary.appendChild(document.createTextNode("No matching files."));
     setMessage(`Workspace text search finished with ${matches.length} result${matches.length === 1 ? "" : "s"}.`);
@@ -2400,14 +2525,27 @@ async function scanProject(root: string, forceWatch = false, options: ScanProjec
 function currentExclusions(): string[] {
   const field = $("arch-excludes") as HTMLInputElement;
   const configured = field.value.trim();
-  return [...new Set((configured ? configured : DEFAULT_EXCLUSIONS.join(","))
+  const exclusions = [...new Set((configured ? configured : DEFAULT_EXCLUSIONS.join(","))
     .split(",")
     .map((item) => item.trim())
     .filter(Boolean))];
+  // Build output (Cargo/Android target/) is never project source, even
+  // when a saved custom exclusion list predates it being a default.
+  if (!exclusions.includes("target")) exclusions.push("target");
+  return exclusions;
 }
 
 async function analyzeCurrentProject() {
   if (!scan || analysisBusy || dependencyResult) return;
+  // Never analyze a lazy (partial) scan: its entries only cover the root
+  // level plus whatever folders were expanded, so the graph would show a
+  // misleading handful of files with no relations. Force the full scan
+  // first; scanProject's completion path also analyzes, and the guards
+  // below make duplicate runs harmless.
+  if (scan.lazy) {
+    const loaded = await ensureFullScan().catch(() => false);
+    if (!loaded || !scan || scan.lazy || dependencyResult || analysisBusy) return;
+  }
   const snapshot = scan;
   analysisBusy = true;
   setMessage("Reading supported source files locally…");
@@ -2427,7 +2565,7 @@ async function analyzeCurrentProject() {
     dependencyResult = analyzeDependencies(scan.root, loaded.sources, allFilePaths);
     const warnings = loaded.warnings.slice(0, 3).join(" · ");
     setMessage(
-      `${dependencyResult.analyzedFiles} source files analyzed; only statically resolved in-project imports are shown.${warnings ? ` ${warnings}` : ""}`,
+      `${dependencyResult.analyzedFiles} source files analyzed; only statically resolved in-project imports are shown.${snapshot.truncated ? " (partial: scan hit its entry limit)" : ""}${warnings ? ` ${warnings}` : ""}`,
       loaded.warnings.length > 0
     );
   } catch (error) {
@@ -2450,7 +2588,11 @@ function setMode(next: ArchMode) {
   const needsFullTree = next === "dependencies" || next === "architecture" || isInsightMode(next);
   if (needsFullTree && scan?.lazy) {
     render();
-    void ensureFullScan();
+    void ensureFullScan().then((loaded) => {
+      if (!loaded || mode !== next) return;
+      if (next === "dependencies") void analyzeCurrentProject();
+      else if (isInsightMode(next)) void loadInsights();
+    });
     return;
   }
   if (next === "architecture" && scan) {
@@ -2727,10 +2869,18 @@ export function initArchitectureExplorer(
     if (scan) void refreshTree(scan.root);
     else void chooseProject();
   });
+  $("arch-new-file").addEventListener("click", () => void createExplorerEntry("file"));
+  $("arch-new-folder").addEventListener("click", () => void createExplorerEntry("directory"));
+  $("arch-collapse-all").addEventListener("click", () => {
+    expanded.clear();
+    render();
+  });
   $("arch-find-text").addEventListener("click", () => void findInWorkspace());
   $("arch-results-close").addEventListener("click", () => {
     delete $("arch-window").dataset.searchResults;
   });
+  // Sentinel lives in the command palette / Alt+Shift+S (main.ts), not in
+  // the Explorer toolbar — the panel stays minimal.
   $("arch-search").addEventListener("input", () => {
     if (archSearchTimer) window.clearTimeout(archSearchTimer);
     archSearchTimer = window.setTimeout(() => {

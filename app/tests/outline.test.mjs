@@ -75,10 +75,31 @@ test("JavaScript and TypeScript outline declarations from their syntax trees", a
 });
 
 test("unsupported languages are explicitly reported instead of guessed", () => {
-  const state = EditorState.create({ doc: "fn main() {}" });
-  assert.deepEqual(collectOutline(state, "Rust"), {
+  const state = EditorState.create({ doc: "IDENTIFICATION DIVISION." });
+  assert.deepEqual(collectOutline(state, "COBOL"), {
     supported: false,
     complete: false,
     symbols: [],
   });
+});
+
+test("regex outline extracts symbols for languages without tree parsers", () => {
+  const go = EditorState.create({
+    doc: "package main\n\nfunc greet(name string) string {\n\treturn name\n}\n\ntype Greeter struct{}\n",
+  });
+  const goOutline = collectOutline(go, "Go");
+  assert.equal(goOutline.supported, true);
+  assert.deepEqual(goOutline.symbols.map((s) => s.name), ["greet", "Greeter"]);
+
+  const rust = EditorState.create({
+    doc: "pub fn main() {\n    println!(\"hi\");\n}\n\npub struct Point { x: i32 }\n\nimpl Point {\n    fn norm(&self) -> i32 { 0 }\n}\n",
+  });
+  const rustOutline = collectOutline(rust, "Rust");
+  assert.deepEqual(rustOutline.symbols.map((s) => s.name), ["main", "Point", "Point", "norm"]);
+
+  const lua = EditorState.create({ doc: "local function greet(name)\n  return name\nend\n" });
+  assert.deepEqual(collectOutline(lua, "Lua").symbols.map((s) => s.name), ["greet"]);
+
+  const unknown = collectOutline(go, "Brainfuck");
+  assert.equal(unknown.supported, false);
 });

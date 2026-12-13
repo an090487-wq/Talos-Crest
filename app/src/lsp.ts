@@ -154,7 +154,10 @@ const pending = new Map<
   { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: number }
 >();
 const diagnosticsByUri = new Map<string, Diagnostic[]>();
-const serverCache = new Map<string, LspServerInfo | null>();
+// Server availability is cached briefly: installing a language server
+// mid-session becomes visible within SERVER_CACHE_MS instead of never.
+const SERVER_CACHE_MS = 30_000;
+const serverCache = new Map<string, { info: LspServerInfo | null; checkedAt: number }>();
 
 let listenersInstalled: Promise<void> | null = null;
 let statusListener: (() => void) | null = null;
@@ -451,13 +454,14 @@ function updateDiagnostics(params: PublishDiagnosticsParams): void {
 // ---------- lifecycle ----------
 
 async function serverFor(path: string): Promise<LspServerInfo | null> {
-  if (serverCache.has(path)) return serverCache.get(path) ?? null;
+  const cached = serverCache.get(path);
+  if (cached && Date.now() - cached.checkedAt < SERVER_CACHE_MS) return cached.info;
   try {
     const info = await invoke<LspServerInfo | null>("lsp_server_for_path", { path });
-    serverCache.set(path, info ?? null);
+    serverCache.set(path, { info: info ?? null, checkedAt: Date.now() });
     return info ?? null;
   } catch {
-    serverCache.set(path, null);
+    serverCache.set(path, { info: null, checkedAt: Date.now() });
     return null;
   }
 }

@@ -1,0 +1,12 @@
+{
+  "id": "commonlisp",
+  "name": "Common Lisp",
+  "extensions": [
+    ".lisp",
+    ".lsp",
+    ".cl"
+  ],
+  "run": "sbcl --script {file}",
+  "build": null,
+  "paths": []
+}

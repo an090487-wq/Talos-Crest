@@ -76,13 +76,104 @@ function symbolFromNode(
   return { name, kind, from: nameNode.from, to: nameNode.to, depth };
 }
 
+interface RegexSymbolRule {
+  pattern: RegExp;
+  kind: OutlineSymbol["kind"];
+  group?: number;
+}
+
+// Line-oriented symbol extraction for languages without a tree parser in
+// the supported set. Deliberately conservative patterns (declarations at
+// line starts, or after visibility modifiers) to limit false positives;
+// bounded to a 200k-char sample like other primary-thread scans.
+const REGEX_RULES: Record<string, RegexSymbolRule[]> = {
+  Go: [
+    { pattern: /^func\s+(?:\([^)]*\)\s*)?(\w+)\s*\(/, kind: "function" },
+    { pattern: /^type\s+(\w+)\s+(?:struct|interface|type|func)\b/, kind: "type" },
+  ],
+  Rust: [
+    { pattern: /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:async\s+)?fn\s+(\w+)\s*[(<]/, kind: "function" },
+    { pattern: /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait|type)\s+(\w+)/, kind: "type" },
+    { pattern: /^\s*impl(?:\s*<[^>]*>)?\s+(?:\w+(?:::\w+)*\s+for\s+)?([\w:]+)/, kind: "class" },
+  ],
+  Java: [
+    { pattern: /^\s*(?:public|private|protected)?\s*(?:final\s+|abstract\s+)?(?:class|interface|enum|record)\s+(\w+)/, kind: "class" },
+    { pattern: /^\s*(?:public|private|protected|static|final|abstract|synchronized|)+\s*[\w<>\[\], ?]+\s+(\w+)\s*\([^)]*\)\s*(?:throws[^{;]+)?\{/, kind: "method" },
+  ],
+  "C#": [
+    { pattern: /^\s*(?:public|private|protected|internal)?\s*(?:static\s+|sealed\s+|abstract\s+|partial\s+)*(?:class|interface|enum|record|struct)\s+(\w+)/, kind: "class" },
+    { pattern: /^\s*(?:public|private|protected|internal)\s+(?:static\s+|async\s+|override\s+|virtual\s+|abstract\s+)*[\w<>\[\], ?]+\s+(\w+)\s*\([^)]*\)\s*\{/, kind: "method" },
+  ],
+  C: [
+    { pattern: /^\s*(?:struct|union|enum)\s+(\w+)\s*\{/, kind: "type" },
+    { pattern: /^[A-Za-z_][\w\s\*]*?\b(\w+)\s*\([^)]*\)\s*\{/, kind: "function" },
+  ],
+  "C++": [
+    { pattern: /^\s*(?:class|struct|union|enum(?:\s+class)?)\s+(\w+)/, kind: "class" },
+    { pattern: /^\s*(?:template\s*<[^>]*>\s*)?(?:public|private|protected)?\s*[\w:<>\[\],\*& ]+?\b(\w+)\s*\([^)]*\)\s*(?:const)?\s*\{/, kind: "method" },
+  ],
+  Ruby: [
+    { pattern: /^\s*def\s+self\.(\w+[!?=]?)/, kind: "method" },
+    { pattern: /^\s*def\s+(\w+[!?=]?)/, kind: "method" },
+    { pattern: /^\s*(?:class|module)\s+([\w:]+)/, kind: "class" },
+  ],
+  PHP: [
+    { pattern: /^\s*(?:final\s+|abstract\s+)?(?:class|interface|trait|enum)\s+(\w+)/i, kind: "class" },
+    { pattern: /^\s*(?:public|private|protected|static|final|abstract|\s)*function\s+&?(\w+)\s*\(/i, kind: "method" },
+  ],
+  Shell: [
+    { pattern: /^function\s+([\w-]+)\s*(?:\(\s*\))?\s*\{/, kind: "function" },
+    { pattern: /^([\w-]+)\s*\(\s*\)\s*\{/, kind: "function" },
+  ],
+  Lua: [
+    { pattern: /^\s*(?:local\s+)?function\s+([\w.:]+)\s*\(/, kind: "function" },
+  ],
+  SQL: [
+    { pattern: /^\s*CREATE\s+(?:TABLE|VIEW|INDEX|TRIGGER)\s+(?:IF\s+NOT\s+EXISTS\s+)?"?(\w+)"?/i, kind: "type" },
+  ],
+};
+
+function regexOutline(state: EditorState, language: string): OutlineResult {
+  const rules = REGEX_RULES[language];
+  if (!rules) return { supported: false, complete: false, symbols: [] };
+  const text = state.doc.sliceString(0, Math.min(state.doc.length, 200_000));
+  const symbols: OutlineSymbol[] = [];
+  let lineStart = 0;
+  const lines = text.split("\n");
+  for (let lineIndex = 0; lineIndex < lines.length && symbols.length < 2000; lineIndex++) {
+    const line = lines[lineIndex];
+    for (const rule of rules) {
+      const match = rule.pattern.exec(line);
+      if (!match) continue;
+      const name = match[rule.group ?? 1];
+      if (!name || /^(if|for|while|switch|return|sizeof|catch)$/.test(name)) continue;
+      const nameOffset = line.indexOf(name, Math.max(0, (match.index ?? 0)));
+      const indent = /^ */.exec(line)?.[0].length ?? 0;
+      symbols.push({
+        name,
+        kind: rule.kind,
+        from: lineStart + Math.max(0, nameOffset),
+        to: lineStart + Math.max(0, nameOffset) + name.length,
+        depth: Math.min(3, Math.floor(indent / 4)),
+      });
+      break;
+    }
+    lineStart += line.length + 1;
+  }
+  return {
+    supported: true,
+    complete: state.doc.length <= 200_000,
+    symbols,
+  };
+}
+
 export function collectOutline(
   state: EditorState,
   language: string,
   timeout = 8
 ): OutlineResult {
   if (!supportedLanguages.has(language)) {
-    return { supported: false, complete: false, symbols: [] };
+    return regexOutline(state, language);
   }
   // Prefer the tree the editor already parsed. Only nudge the parser with a
   // small time budget when the document is not covered yet, and fall back to

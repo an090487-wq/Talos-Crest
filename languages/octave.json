@@ -1,0 +1,14 @@
+{
+  "id": "octave",
+  "name": "Octave",
+  "extensions": [
+    ".m"
+  ],
+  "lsp": {
+    "command": "octave-language-server",
+    "args": []
+  },
+  "run": "octave --no-gui --quiet {file}",
+  "build": null,
+  "paths": []
+}

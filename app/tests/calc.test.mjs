@@ -14,7 +14,7 @@ const compiled = ts.transpileModule(source, {
 }).outputText;
 const calcModule = { exports: {} };
 new Function("module", "exports", compiled)(calcModule, calcModule.exports);
-const { availableUnits, convertUnit, evaluate, formatValue, unitGroups } = calcModule.exports;
+const { availableUnits, convertUnit, evaluate, formatValue, unitsByGroup } = calcModule.exports;
 
 const keypadSource = await readFile(resolve(appDir, "src/calc/keypad.ts"), "utf8");
 const keypadCompiled = ts.transpileModule(keypadSource, {
@@ -120,7 +120,7 @@ test("unit metadata is sorted and grouped", () => {
   const units = availableUnits();
   assert.ok(units.includes("m"));
   assert.ok(units.includes("kg"));
-  assert.deepEqual(unitGroups(), ["data", "length", "mass", "time"]);
+  assert.deepEqual(Object.keys(unitsByGroup()).sort(), ["data", "length", "mass", "time"]);
 });
 
 test("the evaluator never delegates to JavaScript evaluation", () => {

@@ -1,0 +1,70 @@
+// OpenCode assistant pane: OpenCode's own web interface embedded in the
+// right auxiliary pane. The Rust backend owns a local `opencode serve`
+// process (random port + generated password, see ensure_opencode_server);
+// this module only points the iframe at it and narrates the loading
+// state. There is deliberately no Talos-drawn chrome around it — the
+// interface is OpenCode's, docked like a native chat panel.
+
+import { invoke } from "@tauri-apps/api/core";
+
+export interface OpenCodePaneOptions {
+  cwd?: string | null;
+  reportError?: (error: unknown) => void;
+}
+
+function setPlaceholder(title: string, detail: string): void {
+  const root = document.getElementById("opencode-placeholder");
+  if (!root) return;
+  root.classList.remove("hidden");
+  const titleEl = root.querySelector(".opencode-placeholder-title");
+  if (titleEl) titleEl.textContent = title;
+  const detailEl = document.getElementById("opencode-placeholder-detail");
+  if (detailEl) detailEl.textContent = detail;
+}
+
+function hidePlaceholder(): void {
+  document.getElementById("opencode-placeholder")?.classList.add("hidden");
+}
+
+let opening: Promise<void> | null = null;
+
+export async function openOpenCodePane(options: OpenCodePaneOptions = {}): Promise<void> {
+  const frame = document.getElementById("opencode-frame") as HTMLIFrameElement | null;
+  if (!frame) return;
+  // Already navigated into the connected app: reopening is instant. A
+  // stale /auth/connect/ URL means the single-use code was consumed or
+  // expired without connecting — fall through and mint a fresh one.
+  if (frame.src && !frame.src.includes("/auth/connect/")) {
+    hidePlaceholder();
+    return;
+  }
+  // Single-flight: pairing codes are single-use, so concurrent opens must
+  // not navigate the iframe twice with different codes.
+  opening ??= openOpenCodePaneInner(frame, options).finally(() => {
+    opening = null;
+  });
+  return opening;
+}
+
+async function openOpenCodePaneInner(
+  frame: HTMLIFrameElement,
+  options: OpenCodePaneOptions,
+): Promise<void> {
+  setPlaceholder("OpenCode", "Starting…");
+  try {
+    const url = await invoke<string>("ensure_opencode_server", { root: options.cwd ?? null });
+    frame.onload = () => hidePlaceholder();
+    frame.src = url;
+  } catch (error) {
+    const message = String(error);
+    if (message.includes("not installed")) {
+      setPlaceholder(
+        "OpenCode",
+        "OpenCode is not installed yet. Install it from opencode.ai/docs, then reopen this pane.",
+      );
+    } else {
+      setPlaceholder("OpenCode", `Could not start OpenCode. ${message}`);
+    }
+    options.reportError?.(error);
+  }
+}

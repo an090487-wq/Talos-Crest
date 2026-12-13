@@ -1,0 +1,10 @@
+{
+  "id": "julia",
+  "name": "Julia",
+  "extensions": [
+    ".jl"
+  ],
+  "run": "julia {file}",
+  "build": null,
+  "paths": []
+}

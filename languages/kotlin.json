@@ -1,0 +1,15 @@
+{
+  "id": "kotlin",
+  "name": "Kotlin",
+  "extensions": [
+    ".kt",
+    ".kts"
+  ],
+  "lsp": {
+    "command": "kotlin-language-server",
+    "args": []
+  },
+  "run": "kotlinc {file} -include-runtime -d {output}.jar && java -jar {output}.jar",
+  "build": "kotlinc {file} -include-runtime -d {output}.jar",
+  "paths": []
+}

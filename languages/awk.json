@@ -1,0 +1,10 @@
+{
+  "id": "awk",
+  "name": "Awk",
+  "extensions": [
+    ".awk"
+  ],
+  "run": "awk -f {file}",
+  "build": null,
+  "paths": []
+}

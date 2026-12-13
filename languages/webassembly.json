@@ -1,0 +1,10 @@
+{
+  "id": "webassembly",
+  "name": "WebAssembly (WAT)",
+  "extensions": [
+    ".wat"
+  ],
+  "run": "wasmtime {file}",
+  "build": "wat2wasm {file} -o {output}",
+  "paths": []
+}

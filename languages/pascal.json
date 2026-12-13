@@ -1,0 +1,11 @@
+{
+  "id": "pascal",
+  "name": "Pascal",
+  "extensions": [
+    ".pas",
+    ".pp"
+  ],
+  "run": "mkdir -p {output}.fe {output}.units && fpc -FE{output}.fe -FU{output}.units -o{output} {file} && {output}; s=$?; rm -rf {output}.fe {output}.units; exit $s",
+  "build": "mkdir -p {output}.fe {output}.units && fpc -FE{output}.fe -FU{output}.units -o{output} {file}",
+  "paths": []
+}

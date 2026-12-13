@@ -1,0 +1,15 @@
+{
+  "id": "scala",
+  "name": "Scala",
+  "extensions": [
+    ".scala",
+    ".sc"
+  ],
+  "lsp": {
+    "command": "metals",
+    "args": []
+  },
+  "run": "scala {file}",
+  "build": "mkdir -p {output}.classes && scalac -d {output}.classes {file}",
+  "paths": []
+}

@@ -1,0 +1,10 @@
+{
+  "id": "tcl",
+  "name": "Tcl",
+  "extensions": [
+    ".tcl"
+  ],
+  "run": "tclsh {file}",
+  "build": null,
+  "paths": []
+}

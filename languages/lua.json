@@ -1,0 +1,14 @@
+{
+  "id": "lua",
+  "name": "Lua",
+  "extensions": [
+    ".lua"
+  ],
+  "lsp": {
+    "command": "lua-language-server",
+    "args": []
+  },
+  "run": "lua {file}",
+  "build": null,
+  "paths": []
+}

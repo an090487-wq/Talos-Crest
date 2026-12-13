@@ -10,7 +10,7 @@ import {
   ASSET_PRESETS, BoundedHistory, DEFAULT_MAX_PIXELS, DEFAULT_PREVIEW_PIXELS, EXPORT_PRESETS,
   MAX_DOCUMENT_PIXELS, adjustCropRect, arrowHeadPoints, brushBounds, clampRect,
   constrainSquare, estimateRgbaBytes, exportExtensionForMime, exportPathWithScale, fitWithin, hexToRgb,
-  historyOptionsForBytes, isImagePath,
+  historyOptionsForBytes,
   isValidDocumentSize, lineEndpoints, measureBetween, nextLayerName, normalizeColor, normalizeExportPath,
   normalizeOpacity, regularPolygonPoints, reorderLayers, resizeDimensions, rgbToHex, rgbToHsl,
   snapPoint, starPoints, unionRect, type CropHandle, type Point, type Rect, type Size,
@@ -607,7 +607,9 @@ function fallbackBitmap(request: ImageRequest): Promise<ImageBitmap> {
       : request.type === "rotate" && request.angle !== 180
         ? { width: bitmap.height, height: bitmap.width }
         : { width: bitmap.width, height: bitmap.height };
-  if (!isValidDocumentSize(size, Number.MAX_SAFE_INTEGER)) throw new Error("Invalid image dimensions.");
+  // Same cap as the worker's canvasFor(); the fallback must not accept
+  // documents the worker path would reject (up to 20000x20000px here).
+  if (!isValidDocumentSize(size)) throw new Error("Invalid image dimensions.");
   const canvas = createLayerCanvas(size.width, size.height);
   const ctx = context2d(canvas);
   switch (request.type) {
@@ -659,9 +661,9 @@ function fallbackBitmap(request: ImageRequest): Promise<ImageBitmap> {
       }
       break;
     }
-    case "palette":
-      break;
     default:
+      // Includes "palette", which runFallback handles itself; never silently
+      // return a blank bitmap for an unhandled operation.
       throw new Error("Unsupported image operation.");
   }
   return createImageBitmap(canvas);
@@ -687,7 +689,10 @@ async function decodeFallback(bytes: Uint8Array, mime: string, maxPixels: number
       URL.revokeObjectURL(url);
     }
   }
-  if (!(bitmap.width > 0) || !(bitmap.height > 0) || bitmap.width * bitmap.height > Number.MAX_SAFE_INTEGER / 4) {
+  // Mirror the worker's validateBitmap cap exactly; the previous bound here
+  // was effectively unlimited, so fallback-only environments accepted
+  // documents the worker path rejects.
+  if (!(bitmap.width > 0) || !(bitmap.height > 0) || bitmap.width * bitmap.height > MAX_DOCUMENT_PIXELS) {
     bitmap.close();
     throw new Error("The image has invalid dimensions.");
   }
@@ -836,6 +841,12 @@ async function transformDocument(
     if (token !== transformToken) return false;
     width = nextLayers[0].canvas.width;
     height = nextLayers[0].canvas.height;
+    // Release the replaced layer canvases instead of abandoning them to GC
+    // (history snapshots hold their own clones and are unaffected).
+    for (const layer of layers) {
+      layer.canvas.width = 0;
+      layer.canvas.height = 0;
+    }
     layers = nextLayers;
     // Pixel coordinates no longer describe the same area after a transform.
     selection = null;
@@ -901,8 +912,10 @@ function upscaleTarget(): Size {
 async function flatten(): Promise<ImageBitmap | null> {
   if (!layers.length) return null;
   // Capture document state before awaiting so a concurrent edit can never mix
-  // old layer bitmaps with new dimensions (or vice versa).
+  // old layer bitmaps with new dimensions (or vice versa). Opacity/visibility
+  // are payload data, so snapshot them with the dimensions, before any await.
   const sourceLayers = layers.slice();
+  const payloads = sourceLayers.map((layer) => ({ opacity: layer.opacity, visible: layer.visible }));
   const documentWidth = width;
   const documentHeight = height;
   const bitmaps: ImageBitmap[] = [];
@@ -911,7 +924,7 @@ async function flatten(): Promise<ImageBitmap | null> {
     return await requestBitmap({
       type: "flatten",
       layers: bitmaps.map((bitmap, index) => ({
-        bitmap, opacity: sourceLayers[index].opacity, visible: sourceLayers[index].visible,
+        bitmap, opacity: payloads[index].opacity, visible: payloads[index].visible,
       })),
       width: documentWidth,
       height: documentHeight,
@@ -942,19 +955,25 @@ async function decodeSvgSource(text: string, rasterWidth: number, rasterHeight: 
   }
   const blob = new Blob([text], { type: "image/svg+xml" });
   const url = URL.createObjectURL(blob);
+  let source: ImageBitmap | null = null;
   try {
     const image = new Image();
+    // Rasterize at the requested size from the start: decoding at the SVG's
+    // intrinsic size first would allocate a potentially enormous bitmap
+    // (e.g. width=100000) that is then immediately drawn down.
+    image.width = rasterWidth;
+    image.height = rasterHeight;
     image.src = url;
     await image.decode();
-    const source = await createImageBitmap(image);
+    source = await createImageBitmap(image);
     const canvas = createLayerCanvas(rasterWidth, rasterHeight);
     const ctx = context2d(canvas);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(source, 0, 0, rasterWidth, rasterHeight);
-    source.close();
     return { bitmap: await createImageBitmap(canvas), downsampled: false };
   } finally {
+    source?.close();
     URL.revokeObjectURL(url);
   }
 }
@@ -2029,7 +2048,20 @@ function canvasVisible(): boolean {
   return !$("canvas").classList.contains("hidden");
 }
 
+function setInspectorOpen(open: boolean, persist = false): void {
+  $("canvas-body").classList.toggle("inspector-closed", !open);
+  $("canvas-inspector").classList.toggle("inspector-open", open);
+  $("canvas-inspector-toggle").setAttribute("aria-pressed", String(open));
+  if (persist) setWindowValue("talos.canvas.inspector-open", String(open));
+}
+
 function restoreSettings(): void {
+  const storedInspectorOpen = getWindowValue("talos.canvas.inspector-open");
+  setInspectorOpen(
+    storedInspectorOpen === null
+      ? !window.matchMedia("(max-width: 900px)").matches
+      : storedInspectorOpen === "true",
+  );
   const storedZoom = Number(getWindowValue("talos.canvas.zoom"));
   if (Number.isFinite(storedZoom) && storedZoom > 0) {
     zoom = Math.min(4, Math.max(0.05, storedZoom));
@@ -2139,7 +2171,7 @@ function initialize(): void {
     if (sourcePath) void openImage(sourcePath, { fullResolution: true }).catch((error: unknown) => status(String(error)));
   });
   $("canvas-inspector-toggle").addEventListener("click", () => {
-    $("canvas-inspector").classList.toggle("inspector-open");
+    setInspectorOpen($("canvas-body").classList.contains("inspector-closed"), true);
   });
   $("canvas-compare-toggle").addEventListener("click", () => {
     if (!compareBaseline) setComparisonBaseline();
@@ -2497,8 +2529,4 @@ export function openCanvas(path?: string): void {
   $("canvas").focus();
   if (path) void openImage(path).catch((error: unknown) => status(String(error)));
   else if (!layers.length) status("Choose Open image… to start editing.");
-}
-
-export function isCanvasImagePath(path: string): boolean {
-  return isImagePath(path);
 }

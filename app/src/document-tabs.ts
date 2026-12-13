@@ -4,6 +4,7 @@ export interface DocumentTabSession {
   anchor: number;
   head: number;
   scrollTop: number;
+  scrollLeft: number;
   contents?: string;
 }
 
@@ -105,6 +106,10 @@ function parseTabSessions(value: unknown, limit: number, seen: Set<string>): Doc
       typeof tab.scrollTop !== "number" ||
       !Number.isFinite(tab.scrollTop) ||
       tab.scrollTop < 0 ||
+      // scrollLeft is newer than scrollTop: sessions written before it
+      // existed simply restore to the left edge instead of being rejected.
+      (tab.scrollLeft !== undefined &&
+        (typeof tab.scrollLeft !== "number" || !Number.isFinite(tab.scrollLeft) || tab.scrollLeft < 0)) ||
       (tab.contents !== undefined && typeof tab.contents !== "string")
     ) {
       continue;
@@ -120,6 +125,7 @@ function parseTabSessions(value: unknown, limit: number, seen: Set<string>): Doc
       anchor: Math.max(0, tab.anchor as number),
       head: Math.max(0, tab.head as number),
       scrollTop: tab.scrollTop,
+      scrollLeft: typeof tab.scrollLeft === "number" ? tab.scrollLeft : 0,
       ...(typeof tab.contents === "string" ? { contents: tab.contents } : {}),
     });
   }

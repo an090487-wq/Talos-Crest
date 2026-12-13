@@ -5,7 +5,7 @@
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
 const MAX_FILES: usize = 8_000;
@@ -258,7 +258,10 @@ fn validated_file(root: &Path, path: &str) -> Result<(PathBuf, fs::Metadata), St
         Ok(_) => return Err(format!("Skipped file outside the project: {path}")),
         Err(error) => return Err(format!("Could not open {path}: {error}")),
     };
-    let metadata = match fs::symlink_metadata(&candidate) {
+    // Measure and read the canonical target (already containment-checked
+    // above), not the possibly-symlink candidate: symlink_metadata would
+    // report the link's own size and reject in-root symlinked files outright.
+    let metadata = match fs::metadata(&canonical) {
         Ok(metadata) if metadata.is_file() => metadata,
         Ok(_) => return Err("Not a regular file".to_string()),
         Err(error) => return Err(format!("Could not inspect {path}: {error}")),
@@ -281,6 +284,15 @@ fn component_name(root: &Path, canonical: &Path) -> String {
 /// Measures the real read + lightweight analysis cost of each project source
 /// file. This is Talos's analysis cost per component, not the runtime cost of
 /// the user's program.
+/// Build-output directories are never measured as project components.
+fn is_generated_output_path(root: &Path, canonical: &Path) -> bool {
+    let relative = canonical.strip_prefix(root).unwrap_or(canonical);
+    relative.components().any(|component| {
+        matches!(component, Component::Normal(name)
+            if name == "target" || name == "dist" || name == "node_modules")
+    })
+}
+
 pub fn measure_components(root: &str, paths: &[String]) -> Result<ComponentMeasurement, String> {
     let root = PathBuf::from(root)
         .canonicalize()
@@ -298,8 +310,12 @@ pub fn measure_components(root: &str, paths: &[String]) -> Result<ComponentMeasu
     let mut bytes_read = 0u64;
     let wall_start = Instant::now();
     let total_cpu = CpuClock::start();
+    let mut seen_paths = std::collections::HashSet::new();
 
     for path in paths {
+        if !seen_paths.insert(path.clone()) {
+            continue;
+        }
         if files.len() >= MAX_FILES || bytes_read >= MAX_TOTAL_BYTES {
             warnings.push(format!(
                 "Measurement limited to {MAX_FILES} files and 16 MiB of source"
@@ -321,6 +337,9 @@ pub fn measure_components(root: &str, paths: &[String]) -> Result<ComponentMeasu
         if !SOURCE_EXTENSIONS.contains(&extension.as_str()) {
             continue;
         }
+        if is_generated_output_path(&root, &canonical) {
+            continue;
+        }
         if metadata.len() > MAX_FILE_BYTES
             || bytes_read.saturating_add(metadata.len()) > MAX_TOTAL_BYTES
         {
@@ -332,6 +351,8 @@ pub fn measure_components(root: &str, paths: &[String]) -> Result<ComponentMeasu
         let file_cpu = CpuClock::start();
         let text = match fs::read_to_string(&canonical) {
             Ok(text) => text,
+            // Non-UTF-8 generated/binary assets are not sources; skip quietly.
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => continue,
             Err(error) => {
                 warnings.push(format!("Could not read {path}: {error}"));
                 continue;
@@ -430,7 +451,10 @@ pub fn load_manifests(root: &str, paths: &[String]) -> Result<ManifestSet, Strin
                 continue;
             }
         };
-        if metadata.len() > MAX_FILE_BYTES
+        // One manifest may use the whole budget: real lockfiles routinely
+        // exceed the 256 KiB source-file cap, and skipping them silently
+        // disables lockfile verification in the sandbox panel.
+        if metadata.len() > MAX_MANIFEST_BYTES
             || total_bytes.saturating_add(metadata.len()) > MAX_MANIFEST_BYTES
         {
             warnings.push(format!("Skipped oversized manifest: {path}"));
@@ -438,6 +462,7 @@ pub fn load_manifests(root: &str, paths: &[String]) -> Result<ManifestSet, Strin
         }
         let content = match fs::read_to_string(&canonical) {
             Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => continue,
             Err(error) => {
                 warnings.push(format!("Could not read {path}: {error}"));
                 continue;
@@ -475,10 +500,48 @@ mod tests {
     }
 
     #[test]
-    fn manifest_filter_only_accepts_known_names() {
-        let mut names = MANIFEST_NAMES.to_vec();
-        names.retain(|name| !name.eq_ignore_ascii_case("package.json"));
-        assert!(!names.contains(&"notes.txt"));
+    fn load_manifests_accepts_large_lockfiles_and_skips_unknown_names() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir()
+            .join(format!("talos-insights-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+
+        // A realistic package-lock.json exceeds the 256 KiB source cap; it
+        // must still load (up to the 2 MiB manifest budget).
+        let lockfile = root.join("package-lock.json");
+        fs::write(&lockfile, "x".repeat(600 * 1024)).unwrap();
+        let notes = root.join("notes.txt");
+        fs::write(&notes, "not a manifest").unwrap();
+        let huge = root.join("yarn.lock");
+        fs::write(&huge, "y".repeat((2 * 1024 * 1024 + 1024) as usize)).unwrap();
+
+        let set = load_manifests(
+            root.to_str().unwrap(),
+            &[
+                lockfile.to_str().unwrap().to_string(),
+                notes.to_str().unwrap().to_string(),
+                huge.to_str().unwrap().to_string(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(set.manifests.len(), 1);
+        assert_eq!(set.manifests[0].name, "package-lock.json");
+        assert!(set.warnings.iter().any(|w| w.contains("oversized")));
+
+        // Duplicate measurement paths are counted once.
+        let source = root.join("main.ts");
+        fs::write(&source, "export const answer = 42;\n").unwrap();
+        let duplicated = vec![
+            source.to_str().unwrap().to_string(),
+            source.to_str().unwrap().to_string(),
+        ];
+        let measurement = measure_components(root.to_str().unwrap(), &duplicated).unwrap();
+        assert_eq!(measurement.files_analyzed, 1);
+
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

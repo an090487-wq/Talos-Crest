@@ -1,0 +1,11 @@
+{
+  "id": "cobol",
+  "name": "COBOL",
+  "extensions": [
+    ".cob",
+    ".cbl"
+  ],
+  "run": "cobc -x -o {output} {file} && {output}",
+  "build": "cobc -x -o {output} {file}",
+  "paths": []
+}

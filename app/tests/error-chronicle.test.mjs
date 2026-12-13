@@ -99,6 +99,31 @@ test("diagnostic errors become bounded, verified observations once per identity"
   assert.equal(statusChecks().length, 1);
 });
 
+test("a diagnostic recurring after the dedupe TTL is recorded again", async () => {
+  const bridge = makeBridge();
+  const input = diagnostic();
+  await bridge.recordDiagnostics([input]);
+  assert.equal(observations().length, 1);
+  // Within the TTL the same identity stays deduped...
+  clock += 60_000;
+  await bridge.recordDiagnostics([input]);
+  assert.equal(observations().length, 1);
+  // ...but after the 5-minute TTL expires it is recorded afresh.
+  clock += 5 * 60 * 1000;
+  await bridge.recordDiagnostics([input]);
+  assert.equal(observations().length, 2);
+});
+
+test("chronicle_status is cached briefly instead of queried per batch", async () => {
+  const bridge = makeBridge();
+  await bridge.recordDiagnostics([diagnostic({ message: "first problem" })]);
+  await bridge.recordDiagnostics([diagnostic({ message: "second problem", line: 20 })]);
+  assert.equal(statusChecks().length, 1);
+  clock += 16_000;
+  await bridge.recordDiagnostics([diagnostic({ message: "third problem", line: 30 })]);
+  assert.equal(statusChecks().length, 2);
+});
+
 test("disabled Chronicle blocks every error-memory write", async () => {
   enabled = false;
   const bridge = makeBridge();
@@ -145,6 +170,46 @@ test("run failures keep bounded stderr and never record twice for one run", asyn
 
   await bridge.finishRun("run-1", 1);
   assert.equal(observations().length, 1);
+});
+
+test("build failures are recorded as verified build errors with bounded evidence", async () => {
+  const bridge = makeBridge();
+  const record = await bridge.recordBuildFailure({
+    language: "C",
+    path: "/work/project/main.c",
+    exitCode: 1,
+    stderr: `main.c:1:1: error: boom\n${"x".repeat(5_000)}`,
+    stdout: "",
+  });
+  assert.ok(record);
+  assert.equal(observations().length, 1);
+  const observation = observations()[0];
+  assert.equal(observation.predicate, "build_error");
+  assert.equal(observation.sourceKind, "build");
+  assert.equal(observation.status, "verified");
+  assert.equal(observation.sourcePath, "main.c");
+  assert.match(observation.value, /Build failed \(C, exit 1\)/);
+  assert.match(observation.evidence, /error: boom/);
+  assert.ok(Array.from(observation.evidence).length <= 1_600);
+});
+
+test("verified changes are recorded with bounded, redacted evidence", async () => {
+  const bridge = makeBridge();
+  const record = await bridge.recordChangeVerification({
+    path: "/work/project/src/api.py",
+    summary: "fixed 1 · introduced 1",
+    evidence: "+ [error] line 9: token=supersecretvalue leaked\n- [error] line 2: old problem",
+    fixedCount: 1,
+    introducedCount: 1,
+  });
+  assert.ok(record);
+  assert.equal(observations().length, 1);
+  const observation = observations()[0];
+  assert.equal(observation.predicate, "verified_change");
+  assert.equal(observation.sourceKind, "change");
+  assert.equal(observation.sourcePath, "src/api.py");
+  assert.match(observation.value, /Verified change in src\/api\.py: fixed 1 · introduced 1/);
+  assert.doesNotMatch(observation.evidence, /supersecretvalue/);
 });
 
 test("a change after an error writes an inferred, non-causal link once", async () => {
@@ -211,6 +276,8 @@ test("main wires diagnostics, run events, and workspace changes into error memor
     "errorChronicle.captureRunOutput",
     "errorChronicle.failRun",
     "errorChronicle.finishRun",
+    "errorChronicle.recordBuildFailure",
+    'invoke("run_stop"',
     "errorChronicle.linkPendingErrorsToChangedPaths",
     'document.addEventListener("talos:workspace-files-changed"',
   ]) {

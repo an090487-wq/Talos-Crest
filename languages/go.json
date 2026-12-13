@@ -4,6 +4,6 @@
   "extensions": [".go"],
   "lsp": { "command": "gopls", "args": [] },
   "run": "go run {file}",
-  "build": null,
+  "build": "go build -o {output} {file}",
   "paths": []
 }

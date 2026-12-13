@@ -24,6 +24,10 @@ Requirements
 - Microsoft Edge WebView2 Runtime. Windows 11 usually includes it. If the app
   reports that WebView2 is missing, install "WebView2 Runtime (Evergreen)"
   from Microsoft and run TalosCrest.exe again.
+- Git for Windows (recommended): Talos runs programs through Git Bash when
+  it is present, because its run commands are POSIX shell scripts and
+  cmd.exe corrupts quoted paths that contain spaces (e.g. "C:\Users\<name
+  with space>\..."). Without Git Bash, runs fall back to cmd.exe.
 - Not an ARM Windows build.
 
 Notes

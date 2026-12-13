@@ -1,0 +1,11 @@
+{
+  "id": "raku",
+  "name": "Raku",
+  "extensions": [
+    ".raku",
+    ".p6"
+  ],
+  "run": "raku {file}",
+  "build": null,
+  "paths": []
+}

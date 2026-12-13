@@ -1,0 +1,14 @@
+{
+  "id": "zig",
+  "name": "Zig",
+  "extensions": [
+    ".zig"
+  ],
+  "lsp": {
+    "command": "zls",
+    "args": []
+  },
+  "run": "zig run {file}",
+  "build": "zig build-exe {file} -femit-bin={output}",
+  "paths": []
+}

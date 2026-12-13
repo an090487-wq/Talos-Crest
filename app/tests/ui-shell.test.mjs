@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -10,6 +10,7 @@ const css = readFileSync(resolve(appDir, "src/ui/design-system.css"), "utf8");
 const main = readFileSync(resolve(appDir, "src/main.ts"), "utf8");
 const architecture = readFileSync(resolve(appDir, "src/architecture.ts"), "utf8");
 const sourceControl = readFileSync(resolve(appDir, "src/source-control.ts"), "utf8");
+const terminal = readFileSync(resolve(appDir, "src/terminal.ts"), "utf8");
 const tauriConfig = readFileSync(resolve(appDir, "src-tauri/tauri.conf.json"), "utf8");
 const capabilities = readFileSync(resolve(appDir, "src-tauri/capabilities/default.json"), "utf8");
 const canvas = readFileSync(resolve(appDir, "src/canvas/canvas-ui.ts"), "utf8");
@@ -148,6 +149,31 @@ test("More adds creation and UI size actions instead of repeating sidebar button
   assert.match(html, /#btn-architecture,[\s\S]{0,120}#btn-calc,[\s\S]{0,120}#ui-scale,[\s\S]{0,120}display: none !important/);
 });
 
+test("professional shell keeps only primary instruments in the top bar", () => {
+  // The legacy Vite-template stylesheet is gone; design-system.css is the
+  // single imported stylesheet besides the inline shell rules.
+  assert.equal(existsSync(resolve(appDir, "src/styles.css")), false);
+  assert.match(main, /import "\.\/ui\/design-system\.css";/);
+  // Secondary tools are hidden at every size but stay in the DOM: rail-backed
+  // ones live in the activity rail, the rest mirror into the ⋯ menu.
+  for (const id of ["btn-quick-open", "btn-architecture", "btn-outline", "btn-pdf", "btn-calc", "btn-canvas", "btn-undo", "btn-redo", "btn-saveas", "btn-ext", "btn-tpl"]) {
+    assert.match(css, new RegExp(`#${id}[^}]*display: none !important;`), `${id} is decluttered`);
+    assert.match(html, new RegExp(`id="${id}"`), `${id} remains in the DOM`);
+  }
+  assert.match(css, /toolbar-group\[aria-label="Appearance"\][\s\S]{0,80}display: none !important;/);
+  assert.match(main, /"btn-outline",\s*"btn-pdf",/);
+  assert.doesNotMatch(main, /const overflowActionIds = \[[\s\S]{0,500}"btn-ext"/);
+  // Appearance selects became More-menu cycle items.
+  assert.match(main, /function cycleBuiltinTheme\(\)/);
+  assert.match(main, /function cycleEditorFont\(\)/);
+  assert.match(main, /`Theme: \$\{/);
+  assert.match(main, /`Code font: \$\{/);
+  // Primary instruments stay visible (note: #btn-saveas is hidden, #btn-save is not).
+  for (const id of ["btn-open", "btn-save", "btn-preview", "btn-run", "btn-build"]) {
+    assert.doesNotMatch(css, new RegExp(`#${id},`), `${id} stays visible`);
+  }
+});
+
 test("window actions live in a three-dot More menu", () => {
   assert.match(html, /id="btn-toolbar-overflow"[^>]*>⋯<\/button>/);
   assert.match(html, /id="btn-new-window"/);
@@ -176,6 +202,11 @@ test("the in-app header replaces terminal-like native chrome", () => {
   assert.match(controlsArea, /class="tc-titlebar-controls" role="toolbar" aria-label="Window controls"/);
   assert.match(main, /nativeWindow\.minimize\(\)/);
   assert.match(main, /nativeWindow\.toggleMaximize\(\)/);
+  assert.match(main, /nativeWindow\.isMaximized\(\)/);
+  assert.match(capabilities, /core:window:allow-minimize/);
+  assert.match(capabilities, /core:window:allow-toggle-maximize/);
+  assert.match(capabilities, /core:window:allow-is-maximized/);
+  assert.match(capabilities, /core:window:allow-start-dragging/);
   assert.match(main, /guard\(\(\) => nativeWindow\.close\(\)\)/);
   assert.doesNotMatch(main, /\[productName, workspaceName, name\]\.filter\(Boolean\)\.join/);
 });
@@ -276,16 +307,69 @@ test("state swaps preserve the editor scroll position", () => {
   // through the deferred restore helper.
   assert.match(
     main,
-    /function restoreEditorScroll\(scrollTop: number, tab: EditorTab \| null\): void \{[\s\S]{0,260}requestAnimationFrame\([\s\S]{0,140}view\.scrollDOM\.scrollTop = scrollTop;/,
+    /function restoreEditorScroll\(scrollTop: number, scrollLeft: number, tab: EditorTab \| null\): void \{[\s\S]{0,320}requestAnimationFrame\([\s\S]{0,220}view\.scrollDOM\.scrollLeft = scrollLeft;/,
   );
   const activate = main.slice(main.indexOf("function activateEditorTab("), main.indexOf("function closeEditorTab("));
   assert.match(activate, /const scrollTop = tab\.scrollTop;/);
-  assert.match(activate, /view\.setState\(tab\.state\);\s*\n\s*restoreEditorScroll\(scrollTop, tab\);/);
-  assert.match(main, /function reconfigureTabThemes[\s\S]{0,500}restoreEditorScroll\(scrollTop, activeTab\)/);
-  assert.match(main, /function setWordWrap[\s\S]{0,500}restoreEditorScroll\(scrollTop, activeTab\)/);
+  assert.match(activate, /view\.setState\(tab\.state\);\s*\n\s*restoreEditorScroll\(scrollTop, tab\.scrollLeft, tab\);/);
+  assert.match(activate, /activeTab\.scrollLeft = view\.scrollDOM\.scrollLeft;/);
+  assert.match(main, /function reconfigureTabThemes[\s\S]{0,500}restoreEditorScroll\(scrollTop, scrollLeft, activeTab\)/);
+  assert.match(main, /function setWordWrap[\s\S]{0,500}restoreEditorScroll\(scrollTop, scrollLeft, activeTab\)/);
   const langBlock = main.slice(main.indexOf("async function applyLanguageDescription("), main.indexOf("async function loadPath("));
   assert.match(langBlock, /const scrollTop = view\.scrollDOM\.scrollTop;/);
-  assert.match(langBlock, /view\.setState\(target\.state\);\s*\n\s*restoreEditorScroll\(scrollTop, target\);/);
+  assert.match(langBlock, /const scrollLeft = view\.scrollDOM\.scrollLeft;/);
+  assert.match(langBlock, /view\.dispatch\(\{ effects: langCompartment\.reconfigure\(support\) \}\);/);
+  assert.match(langBlock, /restoreEditorScroll\(scrollTop, scrollLeft, tab\);/);
+});
+
+test("PDF pane guards against out-of-order opens, fit races, and silent render failures", () => {
+  const pdf = readFileSync(resolve(appDir, "src/pdf.ts"), "utf8");
+  assert.match(pdf, /let openGeneration = 0;/);
+  assert.match(pdf, /if \(generation !== openGeneration\) \{\n\s*await loaded\.destroy\(\);/);
+  assert.match(pdf, /const requestedPage = pageNum;[\s\S]{0,600}if \(requestedPage !== pageNum\) return;/);
+  assert.match(pdf, /"render failed"/);
+  assert.match(pdf, /const requestedPage = pageNum;\n\s*const requestedZoom = zoom;/);
+});
+
+test("run and build failures land in Problems and the Debug Console transcript", () => {
+  assert.match(html, /id="channel-debug"[\s\S]{0,900}id="debug-output"/);
+  assert.match(html, /id="btn-debug-clear"/);
+  assert.doesNotMatch(html, /No debug session/);
+  assert.match(main, /function appendDebug\(text: string, cls = ""\)/);
+  assert.match(main, /appendDebug\(event\.text/);
+  assert.match(main, /function reportRunFailure\(stderr: string, stdout: string/);
+  assert.match(main, /parseCompilerDiagnostics/);
+  assert.match(main, /setRunProblemRows\(parsedToRows\(parsed, source\)\)/);
+  assert.match(main, /linterProblemRows = rows;\s*\n\s*problemRows = \[\.\.\.rows, \.\.\.runProblemRows\];/);
+  assert.match(main, /if \(rows\.length\) \{\s*\n\s*showPanel\(true\);\s*\n\s*showTab\("problems"\);/);
+});
+
+test("completion activates while typing and Tab accepts the candidate", () => {
+  assert.match(main, /activateOnTyping: true/);
+  assert.match(main, /completionStatus\(view\.state\) === "active"\s*\n?\s*\? acceptCompletion\(view\)\s*\n?\s*: expandEmmetAtCursor\(view\)/);
+  assert.match(main, /function expandEmmetAtCursor\(editorView: EditorView\): boolean/);
+  assert.match(main, /key: "Tab"/);
+  assert.match(main, /builtinCompletionsFor\(currentLanguageName\)/);
+  assert.match(main, /wordCompletionOptions\(/);
+});
+
+test("LSP server availability cache expires instead of sticking for the session", () => {
+  const lsp = readFileSync(resolve(appDir, "src/lsp.ts"), "utf8");
+  assert.match(lsp, /const SERVER_CACHE_MS = 30_000;/);
+  assert.match(lsp, /Date\.now\(\) - cached\.checkedAt < SERVER_CACHE_MS/);
+  assert.match(lsp, /serverCache\.set\(path, \{ info: info \?\? null, checkedAt: Date\.now\(\) \}\)/);
+});
+
+test("verified-change ledger is wired from editor edits to the Impact channel", () => {
+  assert.match(html, /data-tab="impact"/);
+  assert.match(html, /id="channel-impact"/);
+  assert.match(html, /id="change-impact-list"/);
+  assert.match(main, /type BottomTab = "problems" \| "output" \| "terminal" \| "build" \| "debug" \| "impact";/);
+  assert.match(main, /scheduleChangeVerification\(\);/);
+  assert.match(main, /computeDelta\(baseline\.rows, rows\)/);
+  assert.match(main, /recordChangeVerification\(/);
+  assert.match(main, /captureVerifiedBaseline\(\)/);
+  assert.match(main, /function renderChangeImpact\(\)/);
 });
 
 test("desktop runs expose a live stdin channel for interactive input", () => {
@@ -399,11 +483,131 @@ test("Explorer keeps project controls separate from graph controls and can resiz
   assert.match(html, /<div class="arch-control-group" id="arch-graph-actions"/);
   assert.match(html, /#architecture:not\(\.fullscreen\) #arch-graph-actions \{ display: none; \}/);
   assert.match(html, /#architecture:not\(\.fullscreen\) #arch-header \{ min-height: 28px;/);
+  // Regression: the explorer resizer sets an inline width on #architecture;
+  // fullscreen must override it or Observatory collapses to a narrow
+  // translucent pane floating over the editor.
+  assert.match(html, /#architecture\.fullscreen \{[^}]*width: auto !important;[^}]*max-width: none !important;/);
+  // The fullscreen backdrop must be solid — the old translucent overlay
+  // rendered as an ugly see-through slab over the editor.
+  assert.match(html, /#architecture\.fullscreen \{[^}]*background: var\(--bg\);/);
+  assert.match(html, /#architecture\.fullscreen #arch-window \{ width: 100%; height: 100%; \}/);
+  // Minimap must stay in flow beside the editor, never absolutely overlaid
+  // on top of its text or scrollbar.
+  assert.match(css, /#editor-minimap \{[^}]*flex: 0 0 92px;/);
+  assert.doesNotMatch(css, /#editor-minimap \{[^}]*position: absolute;/);
+  // Minimap is opt-in only: it must not appear as a strip/box over the
+  // editor's right edge unless the user enabled it in Settings.
+  assert.match(main, /localStorage\.getItem\("talos\.minimap"\) === "on" \? "on" : "off"/);
   assert.match(html, /id="explorer-splitter"[^>]*role="separator"/);
   assert.match(main, /function installExplorerResizer\(\)/);
   assert.match(main, /setWindowValue\("talos\.explorer-size"/);
   assert.match(architecture, /export function selectExplorerPath\(path: string \| null\)/);
   assert.match(main, /selectExplorerPath\(tab\.path \?\? null\)/);
+});
+
+test("build output directories are excluded from project analysis", () => {
+  assert.match(architecture, /const DEFAULT_EXCLUSIONS = \[[^\]]*"target"\]/);
+  assert.match(architecture, /if \(!exclusions\.includes\("target"\)\) exclusions\.push\("target"\);/);
+});
+
+test("graph node labels are not stretched by unconditional textLength", () => {
+  assert.match(architecture, /function fitSvgLabel\(label: SVGElement, text: string, maxLength: number, zoom: number\): void/);
+  assert.doesNotMatch(architecture, /\.length \* 7 \* zoom/);
+});
+
+test("dependency edges draw when either endpoint is visible", () => {
+  assert.match(architecture, /const fromVisible = from >= first && from < last;/);
+  assert.match(architecture, /const toVisible = to >= first && to < last;/);
+  assert.match(architecture, /if \(!fromVisible && !toVisible\) continue;/);
+  assert.match(architecture, /\.\.\.\(toVisible \? \{ "marker-end": "url\(#arch-arrow\)" \} : \{\}\)/);
+  assert.match(html, /\.dependency-edge \{ stroke: var\(--info\); stroke-width: 1\.8;/);
+});
+
+test("docked Explorer hides the duplicate scan-count and privacy lines", () => {
+  assert.match(html, /#architecture:not\(\.fullscreen\) #arch-privacy \{ display: none; \}/);
+  assert.match(html, /#architecture:not\(\.fullscreen\) #arch-message \{ display: none; \}/);
+  assert.match(html, /#architecture:not\(\.fullscreen\) #arch-message\.error \{ display: block; \}/);
+});
+
+test("OpenCode assistant docks in a right pane, not the bottom terminal", () => {
+  assert.match(html, /id="opencode-pane" class="side-pane hidden"/);
+  assert.match(html, /data-view="opencode"[^>]*>.*◆.*OpenCode/);
+  assert.doesNotMatch(html, /id="btn-opencode-run"/);
+  // Terminal toolbar decluttered: Ollama cluster gone (palette command
+  // remains), Clear/Restart are icon-only.
+  assert.doesNotMatch(html, /id="ollama-model"/);
+  assert.doesNotMatch(html, /id="btn-ollama-run"/);
+  assert.match(html, /id="btn-terminal-clear"[^>]*aria-label="Clear terminal">⌫<\/button>/);
+  assert.match(html, /id="btn-terminal-restart"[^>]*aria-label="Restart shell">↻<\/button>/);
+  assert.doesNotMatch(terminal, /btn-ollama-run/);
+  assert.match(main, /async function toggleOpenCodePane\(force\?: boolean\): Promise<void>/);
+  assert.match(main, /id: "tools\.opencode-mini", label: "Open OpenCode assistant", keys: "Alt\+Shift\+O"/);
+  assert.match(main, /case "opencode":\s*void guard\(\(\) => toggleOpenCodePane\(\)\);/);
+  assert.doesNotMatch(main, /runOpenCodeInTerminal/);
+  assert.doesNotMatch(terminal, /runOpenCodeMini/);
+});
+
+test("OpenCode pane embeds the web UI with no header or terminal chrome", async () => {
+  const pane = readFileSync(resolve(appDir, "src/opencode-pane.ts"), "utf8");
+  assert.match(pane, /ensure_opencode_server/);
+  assert.match(pane, /frame\.src = url;/);
+  assert.doesNotMatch(pane, /terminal_open|opencode mini/);
+  assert.match(html, /id="opencode-frame"/);
+  assert.doesNotMatch(html, /id="opencode-bar"|id="opencode-model"|id="opencode-view"/);
+  assert.doesNotMatch(main, /opencodeModelValue|talos\.opencode-model/);
+});
+
+test("Explorer has icon create actions and folder hover actions", () => {
+  assert.match(html, /id="arch-new-file" class="mini arch-icon-btn"[^>]*aria-label="New File"/);
+  assert.match(html, /id="arch-new-folder" class="mini arch-icon-btn"[^>]*aria-label="New Folder"/);
+  assert.match(html, /id="arch-collapse-all" class="mini arch-icon-btn"[^>]*aria-label="Collapse all folders"/);
+  assert.match(architecture, /const NEW_FILE_ICON = `<svg viewBox="0 0 16 16"/);
+  assert.match(architecture, /className = "arch-tree-row-actions"/);
+  assert.match(architecture, /void createEntry\(actionKind, entry\);/);
+  assert.match(architecture, /\$\("arch-new-file"\)\.addEventListener\("click", \(\) => void createExplorerEntry\("file"\)\);/);
+  assert.match(architecture, /\$\("arch-collapse-all"\)\.addEventListener\("click", \(\) => \{\s*expanded\.clear\(\);/);
+});
+
+test("bottom panel and chrome stay compact", () => {
+  assert.match(html, /--panel-size: 208px;/);
+  assert.match(html, /#tabs \.tab \{[^}]*min-height: 24px;/);
+  assert.match(html, /footer button \{ min-height: 24px;/);
+  assert.match(html, /\.document-tab \{[^}]*min-height: 29px;/);
+  assert.match(css, /\.tc-terminal-toolbar \{[^}]*min-height: 30px;/);
+  assert.match(css, /\.tc-terminal-toolbar input \{[^}]*width: 110px;/);
+  assert.match(css, /\.tc-terminal-toolbar input:focus \{[^}]*width: 190px;/);
+  assert.match(css, /\.tc-terminal-toolbar button \{\s*flex: 0 0 auto;\s*white-space: nowrap;\s*\}/);
+});
+
+test("Explorer toolbar stays minimal: no Sentinel buttons, icon actions", () => {
+  assert.doesNotMatch(html, /id="arch-sentinel-scan"/);
+  assert.doesNotMatch(html, /id="arch-sentinel-close"/);
+  assert.doesNotMatch(architecture, /arch-sentinel-scan/);
+  assert.match(html, /id="arch-refresh" class="mini arch-icon-btn"[^>]*aria-label="Refresh project">↻<\/button>/);
+  assert.match(html, /id="arch-find-text" class="mini arch-icon-btn"[^>]*aria-label="Find in Files">⌕<\/button>/);
+  assert.match(main, /id: "tools\.sentinel", label: "Talos Sentinel: security scan", keys: "Alt\+Shift\+S"/);
+});
+
+test("footer message ellipsizes instead of wrapping the status bar", () => {
+  assert.match(html, /#msg \{ flex: 1 1 120px; min-width: 0;[^}]*text-overflow: ellipsis;/);
+  assert.match(html, /#arch-summary \{ margin-left: auto; padding: 6px 10px 8px;/);
+});
+
+test("off-screen dependency edges exit cleanly without curling", () => {
+  assert.match(architecture, /const clampY = \(value: number\) => Math\.max\(0, Math\.min\(canvasHeight, value\)\);/);
+  assert.match(architecture, /: `M \$\{nodeRightX\} \$\{y1\} L \$\{bulgeX\} \$\{y1\} L \$\{bulgeX\} \$\{y2\} L \$\{nodeRightX\} \$\{y2\}`;/);
+});
+
+test("dependency analysis never runs on a lazy partial scan", () => {
+  assert.match(architecture, /if \(scan\.lazy\) \{\s*const loaded = await ensureFullScan\(\)\.catch\(\(\) => false\);/);
+  assert.match(architecture, /if \(!loaded \|\| !scan \|\| scan\.lazy \|\| dependencyResult \|\| analysisBusy\) return;/);
+});
+
+test("startup and session restore never treat a directory as a document", () => {
+  assert.match(main, /async function pathIsDirectory\(path: string\): Promise<boolean>/);
+  assert.match(main, /invoke<string \| null>\("path_kind", \{ path \}\)/);
+  assert.match(main, /if \(saved\.path && \(await pathIsDirectory\(saved\.path\)\)\) return null;/);
+  assert.match(main, /if \(await pathIsDirectory\(path\)\) openWorkspace\(path\);/);
 });
 
 test("active document identity and status metrics stay synchronized", () => {

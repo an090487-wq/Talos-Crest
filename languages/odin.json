@@ -1,0 +1,10 @@
+{
+  "id": "odin",
+  "name": "Odin",
+  "extensions": [
+    ".odin"
+  ],
+  "run": "odin run {file}",
+  "build": "odin build {file} -out:{output}",
+  "paths": []
+}

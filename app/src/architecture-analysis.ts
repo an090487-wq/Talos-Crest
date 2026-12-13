@@ -51,14 +51,36 @@ function joinPath(base: string, value: string): string {
   return `${absolute ? "/" : ""}${normalizedSegments.join("/")}`;
 }
 
-function resolveJavascript(specifier: string, importer: string, known: Set<string>): string | undefined {
-  if (!specifier.startsWith(".")) return undefined;
-  const base = joinPath(directory(importer), specifier);
-  const candidates = [
-    base,
-    ...[".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".json"].map((ext) => base + ext),
-    ...["index.ts", "index.tsx", "index.js", "index.jsx", "index.mjs", "index.cjs"].map((name) => `${base}/${name}`),
-  ];
+function resolveJavascript(
+  specifier: string,
+  importer: string,
+  root: string,
+  known: Set<string>
+): string | undefined {
+  let base: string;
+  if (specifier.startsWith("@/")) {
+    base = joinPath(root, specifier.slice(2));
+  } else if (specifier.startsWith(".")) {
+    base = joinPath(directory(importer), specifier);
+  } else {
+    return undefined;
+  }
+  // TypeScript ESM sources are commonly imported with a `.js` specifier that
+  // maps to a `.ts` file on disk ("./foo.js" -> foo.ts); try those spellings
+  // before giving up on the import.
+  const bases = [base];
+  if (base.endsWith(".mjs")) bases.push(base.replace(/\.mjs$/, ".mts"));
+  else if (base.endsWith(".cjs")) bases.push(base.replace(/\.cjs$/, ".cts"));
+  else if (base.endsWith(".js")) bases.push(
+    base.replace(/\.js$/, ".ts"),
+    base.replace(/\.js$/, ".tsx"),
+    base.replace(/\.js$/, ".jsx"),
+  );
+  const candidates = bases.flatMap((candidateBase) => [
+    candidateBase,
+    ...[".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".json"].map((ext) => candidateBase + ext),
+    ...["index.ts", "index.tsx", "index.js", "index.jsx", "index.mjs", "index.cjs"].map((name) => `${candidateBase}/${name}`),
+  ]);
   return candidates.map(normalized).find((candidate) => known.has(candidate));
 }
 
@@ -111,10 +133,43 @@ function importsFrom(source: SourceFile): string[] {
     return [...imports];
   }
 
-  const expression = /\b(?:import\s+(?:[^'"]*?\s+from\s+)?|export\s+[^'"]*?\s+from\s+|require\s*\(\s*|import\s*\(\s*)['"]([^'"]+)['"]/g;
-  for (const line of source.content.split(/\r?\n/)) {
-    if (/^\s*(?:\/\/|\/\*|\*|\*)/.test(line)) continue;
-    for (const match of line.matchAll(expression)) imports.add(match[1]);
+  // Scan the whole text, not line by line: multi-line import clauses
+  // (`import {\n  x\n} from "./x"`) are the common formatting style. Matches
+  // that start inside a comment are ignored; strings are tracked only so a
+  // comment opener inside a string does not start a phantom comment.
+  const text = source.content;
+  const commentRanges: [number, number][] = [];
+  let quote = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === "\\") i++;
+      else if (ch === quote || (quote === "`" && ch === "`")) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "/") {
+      const end = text.indexOf("\n", i);
+      commentRanges.push([i, end < 0 ? text.length : end]);
+      i = end < 0 ? text.length : end;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      const close = text.indexOf("*/", i + 2);
+      const end = close < 0 ? text.length : close + 2;
+      commentRanges.push([i, end]);
+      i = end - 1;
+    }
+  }
+  const inComment = (index: number) => commentRanges.some(([start, end]) => index >= start && index < end);
+
+  const expression = /\b(?:import\s+(?:[^'";]*?\s+from\s+)?|export\s+[^'";]*?\s+from\s+|require\s*\(\s*|import\s*\(\s*)['"]([^'"]+)['"]/g;
+  for (const match of text.matchAll(expression)) {
+    if (match.index === undefined || inComment(match.index)) continue;
+    imports.add(match[1]);
   }
   return [...imports];
 }
@@ -200,13 +255,13 @@ export function analyzeDependencies(
     const sourcePath = normalized(source.path);
     for (const specifier of importsFrom(source)) {
       let target: string | undefined;
-      if (source.extension === "py") {
+      if (source.extension.toLowerCase() === "py") {
         target = resolvePython(specifier, sourcePath, normalizedRoot, known);
         if (!target && specifier.startsWith(".") && !/^\.+$/.test(specifier)) {
           unresolved.push(`${basename(sourcePath)} → ${specifier}`);
         }
       } else {
-        target = resolveJavascript(specifier, sourcePath, known);
+        target = resolveJavascript(specifier, sourcePath, normalizedRoot, known);
         if (!target && specifier.startsWith(".")) {
           unresolved.push(`${basename(sourcePath)} → ${specifier}`);
         }
@@ -250,9 +305,19 @@ export function classifyArchitecture(root: string, paths: string[]): Architectur
   const rootPath = normalized(root);
   const groups = new Map<string, ArchitectureComponent>();
   for (const path of paths) {
-    const relative = normalized(path).slice(rootPath.length).replace(/^\/+/, "");
+    const clean = normalized(path);
+    const underRoot = !rootPath || clean === rootPath || clean.startsWith(`${rootPath}/`);
+    const relative = underRoot ? clean.slice(rootPath.length).replace(/^\/+/, "") : clean;
     const segments = relative.split("/");
-    const tokens = segments.flatMap((segment) => segment.toLowerCase().split(/[^a-z0-9]+/));
+    // Split camelCase/PascalCase too ("authController" -> auth, controller);
+    // single lowercase tokens miss most real filenames.
+    const tokens = segments.flatMap((segment) =>
+      segment
+        .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+        .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+        .toLowerCase()
+        .split(/[^a-z0-9]+/),
+    );
     const component = COMPONENTS.find((candidate) =>
       tokens.some((token) => candidate.terms.includes(token))
     );

@@ -1,0 +1,10 @@
+{
+  "id": "powershell",
+  "name": "PowerShell",
+  "extensions": [
+    ".ps1"
+  ],
+  "run": "pwsh -NoProfile -File {file}",
+  "build": null,
+  "paths": []
+}

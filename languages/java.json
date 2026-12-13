@@ -4,6 +4,6 @@
   "extensions": [".java"],
   "lsp": { "command": "jdtls", "args": [] },
   "run": "java {file}",
-  "build": "javac {file}",
+  "build": "javac -d {output}.classes {file}",
   "paths": []
 }

@@ -39,6 +39,8 @@ interface TerminalExit {
 interface TerminalOptions {
   getCwd: () => string | null;
   reportError: (error: unknown) => void;
+  /** Receives text the user explicitly selected in the terminal. */
+  insertCode?: (text: string) => void;
 }
 
 let terminal: Terminal | null = null;
@@ -50,6 +52,7 @@ let connectingNonce: string | null = null;
 let pendingOutput: string[] = [];
 let getCwd: () => string | null = () => null;
 let reportError: (error: unknown) => void = (error) => console.error(error);
+let insertCode: ((text: string) => void) | null = null;
 let resizeTimer = 0;
 let lastCols = 0;
 let lastRows = 0;
@@ -268,6 +271,7 @@ function installListeners() {
 export async function activateTerminal(options: TerminalOptions): Promise<void> {
   getCwd = options.getCwd;
   reportError = options.reportError;
+  insertCode = options.insertCode ?? null;
 
   const view = document.getElementById("terminal-view");
   if (!view || terminal) {
@@ -312,14 +316,20 @@ export async function activateTerminal(options: TerminalOptions): Promise<void> 
   document.getElementById("btn-terminal-restart")?.addEventListener("click", () => {
     void restartSession();
   });
-  const ollamaInput = document.getElementById("ollama-model") as HTMLInputElement | null;
-  const savedModel = getWindowValue("talos.ollama-model");
-  if (ollamaInput && savedModel && MODEL_PATTERN.test(savedModel)) ollamaInput.value = savedModel;
-  ollamaInput?.addEventListener("change", () => {
-    const model = ollamaInput.value.trim();
-    if (MODEL_PATTERN.test(model)) setWindowValue("talos.ollama-model", model);
+  document.getElementById("btn-terminal-to-editor")?.addEventListener("click", () => {
+    const selection = terminal?.getSelection().replace(/\r\n?/g, "\n").trimEnd() ?? "";
+    if (!selection) {
+      setStatus("Select the terminal or Ollama code first", "error");
+      terminal?.focus();
+      return;
+    }
+    if (!insertCode) {
+      setStatus("The editor is not ready yet", "error");
+      return;
+    }
+    insertCode(selection);
+    setStatus("Inserted terminal selection into the active file", "success");
   });
-  document.getElementById("btn-ollama-run")?.addEventListener("click", () => void runOllamaModel());
 
   setStatus("Starting shell…");
   await startSession();
@@ -337,11 +347,12 @@ export function focusTerminal(): void {
 }
 
 export async function runOllamaModel(): Promise<void> {
-  const input = document.getElementById("ollama-model") as HTMLInputElement | null;
-  const model = input?.value.trim() ?? "";
+  // The model field left the toolbar with the OpenCode pane addition; the
+  // palette command uses the last saved model (or the default).
+  const savedModel = getWindowValue("talos.ollama-model");
+  const model = savedModel && MODEL_PATTERN.test(savedModel) ? savedModel : "llama3.2";
   if (!MODEL_PATTERN.test(model)) {
     setStatus("Model names allow letters, numbers, . _ - / and :", "error");
-    input?.focus();
     return;
   }
   // A command palette action can arrive while the PTY is opening. Wait for

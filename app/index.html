@@ -40,7 +40,7 @@
         --toolbar-height: calc(38px * var(--ui-scale)); --toolbar-gap: calc(6px * var(--ui-scale)); --panel-tab-height: calc(29px * var(--ui-scale));
         --surface-1: var(--panel); --surface-2: var(--panel-2); --surface-3: var(--surface-raised);
         --border-subtle: var(--line); --border-strong: var(--line-strong);
-        --panel-size: 280px; --side-pane-size: 56%;
+        --panel-size: 208px; --side-pane-size: 56%;
         --transition-fast: 120ms ease;
         font-family: var(--ui-font);
       }
@@ -101,10 +101,11 @@
       #window-controls .tc-titlebar-controls button { width: calc(var(--control-height-sm) - 2px); min-height: calc(var(--control-height-sm) - 4px); padding: 0; border-color: transparent; background: transparent; color: var(--muted); font-size: 14px; line-height: 1; }
       #window-controls .tc-titlebar-controls button:hover { color: var(--text); border-color: transparent; background: var(--surface-raised); }
       #window-controls #win-close:hover { color: #fff; border-color: transparent; background: var(--danger); }
-      header, footer { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-2) var(--space-3); background: var(--panel); }
+      header, footer { display: flex; align-items: center; gap: var(--space-1); padding: 6px 10px; background: var(--panel); }
       header { position: relative; border-bottom: 1px solid var(--line); flex-wrap: wrap; gap: var(--toolbar-gap); }
       header::after { position: absolute; inset: auto 0 0; height: 2px; content: ""; background: var(--accent); opacity: .72; pointer-events: none; }
-      footer { flex-wrap: wrap; row-gap: 4px; border-top: 1px solid var(--line); color: var(--muted); font-size: var(--font-sm); }
+      footer { flex-wrap: wrap; row-gap: 4px; padding: 4px 10px 5px; border-top: 1px solid var(--line); color: var(--muted); font-size: var(--font-sm); }
+      footer button { min-height: 24px; padding: 2px 8px; font-size: 11px; }
       .brand { display: inline-flex; align-items: center; gap: var(--space-2); font-weight: 700; letter-spacing: .12em; color: var(--text); margin-right: var(--space-1); white-space: nowrap; }
       .brand::before { content: none; display: none; }
       .brand-name { letter-spacing: .12em; }
@@ -133,7 +134,7 @@
       #editor-font { max-width: 138px; }
       #ui-scale { max-width: 88px; }
       header select { min-height: 30px; border-color: color-mix(in srgb, var(--line) 75%, transparent); font-size: var(--font-sm); }
-      #msg { min-width: 0; overflow: hidden; color: var(--danger); text-overflow: ellipsis; white-space: nowrap; }
+      #msg { flex: 1 1 120px; min-width: 0; overflow: hidden; color: var(--danger); text-overflow: ellipsis; white-space: nowrap; }
       #pos { white-space: nowrap; }
       #active-file-status { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 320px; color: var(--text); }
       #active-file-icon { display: inline-grid; place-items: center; flex: 0 0 auto; min-width: 26px; height: 18px; padding: 0 5px; border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line)); border-radius: var(--radius-sm); color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface-raised)); font: 700 9px/1 var(--mono-font); letter-spacing: .04em; }
@@ -146,8 +147,8 @@
 
       #main { display: flex; flex: 1; min-height: 0; position: relative; }
       #editor { flex: 1; min-width: 0; }
-      #document-tabs { display: flex; align-items: stretch; gap: 2px; min-height: 36px; overflow-x: auto; overflow-y: hidden; background: var(--panel); border-bottom: 1px solid var(--line); scrollbar-width: thin; }
-      .document-tab { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; min-width: 90px; max-width: 220px; min-height: 35px; padding: 0 9px; border: 0; border-right: 1px solid var(--line); border-radius: 0; background: transparent; color: var(--muted); cursor: pointer; }
+      #document-tabs { display: flex; align-items: stretch; gap: 2px; min-height: 30px; overflow-x: auto; overflow-y: hidden; background: var(--panel); border-bottom: 1px solid var(--line); scrollbar-width: thin; }
+      .document-tab { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; min-width: 90px; max-width: 220px; min-height: 29px; padding: 0 8px; font-size: 12px; border: 0; border-right: 1px solid var(--line); border-radius: 0; background: transparent; color: var(--muted); cursor: pointer; }
       .document-tab.active { color: var(--text); background: var(--bg); box-shadow: none; }
       .document-tab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
       .document-tab-dirty { color: var(--accent); font-size: 15px; line-height: 1; }
@@ -173,6 +174,13 @@
       .cm-focused .cm-cursor { border-left-width: 2px; }
       #main.side-pane-open > .side-pane { flex: 0 0 var(--side-pane-size); min-width: 240px; }
       #outline-pane { width: min(340px, 42%); min-width: 220px; border-left: 1px solid var(--line); display: flex; flex-direction: column; background: var(--bg); }
+      #opencode-pane { position: relative; width: min(400px, 44%); min-width: 260px; border-left: 1px solid var(--line); display: flex; flex-direction: column; background: var(--bg); }
+      #main.side-pane-open > #opencode-pane { flex-basis: 380px; }
+      #opencode-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: var(--bg); }
+      #opencode-placeholder { position: absolute; inset: 0; display: grid; place-content: center; gap: 6px; padding: 24px; text-align: center; background: var(--bg); }
+      #opencode-placeholder.hidden { display: none; }
+      .opencode-placeholder-title { margin: 0; font-size: 13px; font-weight: 600; color: var(--text); }
+      #opencode-placeholder-detail { margin: 0; font-size: 11px; line-height: 1.5; color: var(--muted); }
       #outline-bar { display: flex; align-items: center; gap: 6px; padding: 7px 9px; background: var(--panel); border-bottom: 1px solid var(--line); }
       #outline-bar strong { flex: 1; font-size: 12px; }
       #outline-search { margin: 8px; }
@@ -246,17 +254,21 @@
       .preview-console-row .preview-console-kind { color: var(--muted); margin-right: 6px; text-transform: uppercase; font-size: 9px; }
 
       #panel { height: var(--panel-size); flex: 0 0 var(--panel-size); min-height: 0; overflow: hidden; border-top: 1px solid var(--line); display: flex; flex-direction: column; background: var(--bg); }
-      #tabs { display: flex; align-items: center; gap: 5px; padding: 5px 10px; overflow-x: auto; overflow-y: hidden; flex-wrap: nowrap; background: var(--panel); border-bottom: 1px solid var(--line); }
-      #tabs .tab { flex: 0 0 auto; min-height: 29px; border: 1px solid transparent; border-radius: var(--radius-sm); padding: 4px 10px; color: var(--muted); background: transparent; white-space: nowrap; }
+      #tabs { display: flex; align-items: center; gap: 3px; padding: 3px 8px; overflow-x: auto; overflow-y: hidden; flex-wrap: nowrap; background: var(--bg); border-bottom: 1px solid var(--line); }
+      #tabs .tab { flex: 0 0 auto; min-height: 24px; border: 1px solid transparent; border-radius: var(--radius-sm); padding: 3px 8px; font-size: 12px; color: var(--muted); background: transparent; white-space: nowrap; }
       #tabs .tab.active { color: var(--text); border-color: color-mix(in srgb, var(--accent) 32%, var(--line)); background: color-mix(in srgb, var(--accent) 11%, var(--panel)); box-shadow: inset 0 -2px 0 var(--accent); }
-      #count { background: var(--surface-raised); border: 1px solid var(--line); border-radius: 8px; padding: 0 6px; color: var(--text); font-size: 11px; }
-      #problems, #output { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 8px 12px; font: 12px/1.6 var(--mono-font); }
-      #problems-toolbar { display: flex; align-items: center; gap: 7px; padding: 5px 12px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+      #count { background: var(--surface-raised); border: 1px solid var(--line); border-radius: 8px; padding: 0 5px; color: var(--text); font-size: 10px; }
+      #problems, #output { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 6px 10px; font: 12px/1.5 var(--mono-font); }
+      #problems-toolbar { display: flex; align-items: center; gap: 7px; padding: 3px 10px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 11px; }
       #problems-severity { min-height: 25px; padding: 2px 6px; font-size: 11px; }
       #output { white-space: pre-wrap; overflow-wrap: anywhere; }
       #output .err { color: var(--danger); }
       #output .ok { color: var(--success); }
       #output .dim { color: var(--muted); }
+      #build-output { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 6px 10px; font: 12px/1.5 var(--mono-font); white-space: pre-wrap; overflow-wrap: anywhere; }
+      #build-output .err { color: var(--danger); }
+      #build-output .ok { color: var(--success); }
+      #build-output .dim { color: var(--muted); }
       .output-input-bar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-top: 1px solid var(--line); background: var(--panel); }
       .output-input-bar label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
       .output-input-bar input { flex: 1; min-width: 0; }
@@ -317,7 +329,8 @@
       .note { grid-column: 1 / -1; color: var(--muted); padding: 6px 2px; }
 
       #architecture { position: relative; z-index: 30; display: flex; flex: 0 0 min(300px, 28vw); width: min(300px, 28vw); max-width: 380px; min-height: 0; padding: 0; background: var(--panel); border-right: 1px solid var(--line); box-shadow: var(--shadow-md); }
-      #architecture.fullscreen { position: fixed; inset: 0; z-index: 100; flex: none; width: auto; max-width: none; padding: 3vh 3vw; background: var(--overlay); border-right: 0; }
+      #architecture.fullscreen { position: fixed; inset: 0; z-index: 100; flex: none !important; width: auto !important; max-width: none !important; padding: 3vh 3vw; background: var(--bg); border-right: 0; }
+      #architecture.fullscreen #arch-window { width: 100%; height: 100%; }
       #architecture.fullscreen #arch-close-docked { display: none; }
       #arch-window { display: flex; flex-direction: column; min-width: 0; min-height: 0; width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; box-shadow: var(--shadow-md); }
       #arch-header, #arch-toolbar { display: flex; align-items: center; gap: 8px; padding: 9px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
@@ -325,7 +338,8 @@
       #arch-root { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 11px ui-monospace, Menlo, monospace; }
       #arch-toolbar { flex-wrap: wrap; background: var(--bg); }
       .arch-control-group { display: inline-flex; align-items: center; gap: var(--toolbar-gap); min-width: 0; }
-      #arch-filter-actions { flex: 1 1 180px; }
+      #arch-filter-actions { flex: 1 1 120px; }
+      .arch-icon-btn { min-width: 28px; padding: 2px 6px; font-size: 13px; line-height: 1; }
       #arch-filter-options { position: relative; flex: 0 0 auto; }
       #arch-filter-options > summary { display: inline-flex; align-items: center; min-height: var(--control-height-sm); padding: 2px 8px; border: 1px solid var(--line); border-radius: var(--radius-md); color: var(--muted); font-size: var(--font-sm); cursor: pointer; list-style: none; }
       #arch-filter-options > summary::-webkit-details-marker { display: none; }
@@ -342,7 +356,7 @@
       #arch-message { min-height: 19px; padding: 2px 12px; color: var(--muted); font-size: 11px; }
       #arch-message.error { color: var(--danger); }
       #arch-privacy { padding: 2px 12px 5px; color: var(--muted); font-size: 10px; }
-      #arch-summary { margin-left: auto; color: var(--muted); font-size: 11px; }
+      #arch-summary { margin-left: auto; padding: 6px 10px 8px; color: var(--muted); font-size: 11px; }
       #arch-content { display: flex; flex: 1; min-height: 0; }
       #arch-insights { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: 10px; padding: 12px; overflow: auto; }
       #insight-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
@@ -418,6 +432,10 @@
       .arch-tree-row.dragging { opacity: .45; }
       .arch-tree-row.drop-target { outline: 2px solid var(--accent); outline-offset: -2px; background: color-mix(in srgb, var(--accent) 22%, var(--bg)); }
       .arch-tree-row[aria-expanded] .arch-tree-chevron { color: var(--accent); }
+      .arch-tree-row-actions { margin-left: auto; display: none; align-items: center; gap: 2px; padding-right: 6px; }
+      .arch-tree-row:hover .arch-tree-row-actions, .arch-tree-row:focus-within .arch-tree-row-actions { display: inline-flex; }
+      .arch-tree-row-action { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 2px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; }
+      .arch-tree-row-action:hover { color: var(--text); background: var(--surface-raised); }
       .arch-tree-chevron, .arch-tree-icon { flex: 0 0 24px; color: var(--muted); font: 10px var(--mono-font); text-align: center; }
       .arch-tree-icon.directory { color: var(--accent); }
       .arch-tree-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -439,7 +457,7 @@
       .arch-icon.file { fill: var(--info); }
       .arch-icon.link { fill: var(--accent); }
       .arch-toggle { fill: var(--muted); cursor: pointer; }
-      .dependency-edge { stroke: var(--info); }
+      .dependency-edge { stroke: var(--info); stroke-width: 1.8; opacity: .9; }
       .dependency-edge.connected { stroke: var(--accent); stroke-width: 2; }
       .dependency-edge.circular { stroke: var(--danger); stroke-width: 2; }
       .arch-arrow { fill: var(--info); }
@@ -448,6 +466,12 @@
       #architecture:not(.fullscreen) #arch-details-pane { display: none; }
       #architecture:not(.fullscreen) #arch-toolbar { padding: 6px 8px; }
       #architecture:not(.fullscreen) #arch-modes { display: none; }
+      /* Docked Explorer stays minimal: the scan-count line duplicates the
+         node count at the pane's bottom-right, and the privacy note is
+         Observatory (fullscreen) context. Errors still surface docked. */
+      #architecture:not(.fullscreen) #arch-privacy { display: none; }
+      #architecture:not(.fullscreen) #arch-message { display: none; }
+      #architecture:not(.fullscreen) #arch-message.error { display: block; }
       #architecture:not(.fullscreen) #arch-header { min-height: 28px; padding: 4px var(--space-2); gap: var(--space-2); }
       #architecture:not(.fullscreen) #arch-header strong { font-size: var(--font-xs); letter-spacing: .08em; text-transform: uppercase; }
       #architecture:not(.fullscreen) #arch-root { font-size: var(--font-xs); }
@@ -483,6 +507,10 @@
       #window-list { display: grid; gap: 4px; max-height: 45vh; overflow: auto; padding: 0 10px 10px; }
       .workspace-dialog-setting { display: flex; align-items: center; gap: 8px; padding: 8px 10px; color: var(--muted); font-size: 12px; }
       .workspace-dialog-setting input { min-height: 0; }
+      .ai-paste-dialog { width: min(780px, calc(100vw - 24px)); }
+      .ai-paste-dialog .ai-paste-code { min-height: 250px; margin: 0 10px; padding: 9px 10px; resize: vertical; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 7px; font: 12px/1.55 var(--mono-font); tab-size: 2; }
+      .ai-paste-dialog .ai-paste-code:focus { border-color: var(--accent); outline: none; }
+      .ai-paste-dialog .workspace-dialog-actions { flex-wrap: wrap; padding-top: 4px; }
       .confirm-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 7px; padding: 10px; }
       .workspace-results { max-height: min(520px, 60vh); overflow: auto; padding: 4px; }
       .workspace-result { display: flex; width: 100%; align-items: center; gap: 12px; border-color: transparent; background: transparent; text-align: left; }
@@ -693,6 +721,7 @@
         .cm-editor { font-size: var(--editor-font-size, 15px); }
         #main.side-pane-open > .side-pane:not(#source-control-pane) { min-width: 0; min-height: 160px; }
         #outline-pane { width: 100%; min-width: 0; border-left: 0; border-top: 1px solid var(--line); }
+        #opencode-pane { width: 100%; min-width: 0; border-left: 0; border-top: 1px solid var(--line); }
         #side-splitter { width: auto; height: 5px; cursor: row-resize; }
         #pdf-pane {
           width: 100%;
@@ -878,18 +907,73 @@
           </div>
           <div class="toolbar-group" role="toolbar" aria-label="Run code">
             <button id="btn-run" class="accent" title="Run (F5)">&#9654; Run</button>
+            <button id="btn-build" title="Build (Ctrl+Shift+B)">Build</button>
             <select id="run-language" aria-label="Run language" title="Choose a language for an unsaved file">
               <option value="auto">Auto (Python for new files)</option>
-              <option value="python">Python</option>
-              <option value="javascript">JavaScript</option>
-              <option value="c">C</option>
-              <option value="cpp">C++</option>
-              <option value="rust">Rust</option>
-              <option value="go">Go</option>
-              <option value="java">Java</option>
-              <option value="bash">Bash / Shell</option>
-              <option value="php">PHP</option>
-              <option value="ruby">Ruby</option>
+              <optgroup label="Core">
+                <option value="python">Python</option>
+                <option value="javascript">JavaScript</option>
+                <option value="typescript">TypeScript</option>
+                <option value="c">C</option>
+                <option value="cpp">C++</option>
+                <option value="rust">Rust</option>
+                <option value="go">Go</option>
+                <option value="java">Java</option>
+                <option value="csharp">C#</option>
+                <option value="bash">Bash</option>
+                <option value="zsh">Zsh</option>
+                <option value="fish">Fish</option>
+                <option value="php">PHP</option>
+                <option value="ruby">Ruby</option>
+                <option value="r">R</option>
+                <option value="sql">SQL (SQLite)</option>
+                <option value="perl">Perl</option>
+                <option value="lua">Lua</option>
+              </optgroup>
+              <optgroup label="JVM">
+                <option value="kotlin">Kotlin</option>
+                <option value="scala">Scala</option>
+                <option value="groovy">Groovy</option>
+                <option value="clojure">Clojure</option>
+              </optgroup>
+              <optgroup label="Compiled and native">
+                <option value="swift">Swift</option>
+                <option value="dart">Dart</option>
+                <option value="d">D</option>
+                <option value="nim">Nim</option>
+                <option value="zig">Zig</option>
+                <option value="crystal">Crystal</option>
+                <option value="haskell">Haskell</option>
+                <option value="ocaml">OCaml</option>
+                <option value="fsharp">F#</option>
+                <option value="fortran">Fortran</option>
+                <option value="pascal">Pascal</option>
+                <option value="cobol">COBOL</option>
+                <option value="assembly">Assembly (NASM)</option>
+                <option value="verilog">Verilog / SystemVerilog</option>
+                <option value="vhdl">VHDL</option>
+                <option value="webassembly">WebAssembly (WAT)</option>
+                <option value="solidity">Solidity</option>
+                <option value="vala">Vala</option>
+                <option value="odin">Odin</option>
+                <option value="hare">Hare</option>
+              </optgroup>
+              <optgroup label="Scripting and functional">
+                <option value="julia">Julia</option>
+                <option value="elixir">Elixir</option>
+                <option value="erlang">Erlang</option>
+                <option value="tcl">Tcl</option>
+                <option value="racket">Racket</option>
+                <option value="scheme">Scheme</option>
+                <option value="octave">Octave</option>
+                <option value="prolog">Prolog</option>
+                <option value="powershell">PowerShell</option>
+                <option value="awk">Awk</option>
+                <option value="raku">Raku</option>
+                <option value="commonlisp">Common Lisp</option>
+                <option value="coffeescript">CoffeeScript</option>
+                <option value="nushell">Nushell</option>
+              </optgroup>
             </select>
             <label class="sr-only" for="run-args">Run arguments</label>
             <input id="run-args" class="run-args-input" type="text" spellcheck="false" autocomplete="off" aria-label="Run arguments" title="Arguments passed to the program, e.g. build" placeholder="Args" />
@@ -948,7 +1032,9 @@
           <button class="tc-nav-item" data-view="extensions" title="Extensions" aria-label="Extensions"><span class="tc-nav-icon" aria-hidden="true">⧉</span><span class="tc-nav-label">Extensions</span></button>
           <button class="tc-nav-item" data-view="chronicle" title="Talos Chronicle" aria-label="Talos Chronicle"><span class="tc-nav-icon" aria-hidden="true">◷</span><span class="tc-nav-label">Chronicle</span></button>
           <button class="tc-nav-item" data-view="observatory" title="Talos Observatory" aria-label="Talos Observatory"><span class="tc-nav-icon" aria-hidden="true">◎</span><span class="tc-nav-label">Observatory</span></button>
+          <button class="tc-nav-item" data-view="opencode" title="OpenCode" aria-label="OpenCode"><span class="tc-nav-icon" aria-hidden="true">◆</span><span class="tc-nav-label">OpenCode</span></button>
           <button class="tc-nav-item" data-view="canvas" title="Talos Canvas" aria-label="Talos Canvas"><span class="tc-nav-icon" aria-hidden="true">▧</span><span class="tc-nav-label">Canvas</span></button>
+          <button class="tc-nav-item" data-view="database" title="SQL Workbench: databases and spreadsheet" aria-label="SQL Workbench"><span class="tc-nav-icon" aria-hidden="true">⛁</span><span class="tc-nav-label">Database</span></button>
           <button class="tc-nav-item" data-view="calc" title="Talos Calc" aria-label="Talos Calc"><span class="tc-nav-icon" aria-hidden="true">⊞</span><span class="tc-nav-label">Calc</span></button>
         </nav>
 
@@ -957,10 +1043,10 @@
             <div id="arch-header">
               <strong>Explorer</strong>
               <span id="arch-root">No project selected</span>
+              <button id="arch-close-docked" class="mini" title="Close Explorer" aria-label="Close Explorer">×</button>
               <button id="arch-close" class="mini" aria-label="Close Talos Observatory">×</button>
             </div>
             <div id="arch-toolbar">
-              <button id="arch-close-docked" class="mini" title="Close Explorer" aria-label="Close Explorer">×</button>
               <div id="arch-modes" role="tablist" aria-label="Architecture Explorer mode">
                 <button class="arch-mode active" data-arch-mode="structure" role="tab">File Structure</button>
                 <button class="arch-mode" data-arch-mode="dependencies" role="tab">Dependencies</button>
@@ -972,8 +1058,11 @@
               </div>
               <div class="arch-control-group" role="group" aria-label="Project actions">
                 <button id="arch-open-project" class="accent" title="Open a project folder">Open Folder</button>
-                <button id="arch-refresh" title="Rescan the current project">Refresh</button>
-                <button id="arch-find-text" title="Search file contents in this workspace">Find in Files</button>
+                <button id="arch-new-file" class="mini arch-icon-btn" title="New File (in selected folder)" aria-label="New File"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.5h4.5L12 5v9.5H4z"/><path d="M8.5 1.5V5H12"/><path d="M8 8v4M6 10h4"/></svg></button>
+                <button id="arch-new-folder" class="mini arch-icon-btn" title="New Folder (in selected folder)" aria-label="New Folder"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 4.8a1 1 0 0 1 1-1h2.7l1.6 1.9h6.7a1 1 0 0 1 1 1v5.1a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/><path d="M8 8.3v2.8M6.6 9.7h2.8"/></svg></button>
+                <button id="arch-refresh" class="mini arch-icon-btn" title="Refresh project" aria-label="Refresh project">↻</button>
+                <button id="arch-find-text" class="mini arch-icon-btn" title="Search file contents in this workspace" aria-label="Find in Files">⌕</button>
+                <button id="arch-collapse-all" class="mini arch-icon-btn" title="Collapse all folders" aria-label="Collapse all folders"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5l5 3 5-3"/><path d="M3 8l5 3 5-3"/><path d="M3 13h10"/></svg></button>
               </div>
               <div class="arch-control-group" id="arch-filter-actions" role="group" aria-label="File filters">
                 <input id="arch-search" type="search" placeholder="Filter files and folders…" aria-label="Filter files and folders" />
@@ -989,7 +1078,7 @@
                   </div>
                 </details>
               </div>
-              <div class="arch-control-group" id="arch-graph-actions" role="group" aria-label="Graph view">
+      <div class="arch-control-group" id="arch-graph-actions" role="group" aria-label="Graph view">
                 <button id="arch-focus" disabled title="Focus on the selected file and its direct neighbors">Focus</button>
                 <button id="arch-zoom-out" title="Zoom out">−</button>
                 <button id="arch-zoom-in" title="Zoom in">+</button>
@@ -1082,7 +1171,7 @@
           </nav>
           <div id="document-tabs" role="tablist" aria-label="Open documents"></div>
           <div id="main">
-            <div id="editor"></div>
+            <div id="editor"><canvas id="editor-minimap" aria-label="Document minimap"></canvas></div>
             <div id="side-splitter" class="hidden" role="separator" aria-label="Resize editor and side pane" aria-controls="editor" aria-orientation="vertical" aria-valuemin="0" aria-valuenow="0" tabindex="0"></div>
             <aside id="outline-pane" class="side-pane hidden">
               <div id="outline-bar">
@@ -1133,6 +1222,18 @@
                 <div id="preview-console" class="hidden" role="log" aria-label="Preview console"></div>
               </div>
             </aside>
+            <aside id="opencode-pane" class="side-pane hidden" aria-label="OpenCode">
+              <iframe
+                id="opencode-frame"
+                title="OpenCode"
+                sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
+                referrerpolicy="no-referrer"
+              ></iframe>
+              <div id="opencode-placeholder">
+                <p class="opencode-placeholder-title">OpenCode</p>
+                <p id="opencode-placeholder-detail">Starting…</p>
+              </div>
+            </aside>
             <aside id="source-control-pane" class="side-pane hidden" aria-label="Source Control">
               <div id="source-control-bar">
                 <strong>Source Control</strong>
@@ -1149,12 +1250,15 @@
                 <button id="sc-fetch" title="Fetch from the selected remote">Fetch</button>
                 <button id="sc-pull" title="Pull from the selected remote">Pull</button>
                 <button id="sc-push" title="Push to the selected remote">Push</button>
+                <button id="sc-stash" title="Stash all tracked changes with a message">Stash</button>
+                <button id="sc-stash-pop" title="Pop the most recent stash">Pop Stash</button>
                 <button id="sc-init" class="hidden" title="Initialize a Git repository here">Initialize</button>
               </div>
               <label class="sr-only" for="sc-message">Commit message</label>
               <textarea id="sc-message" rows="3" placeholder="Commit message (Ctrl+Enter to commit)"></textarea>
               <div id="sc-commit-actions">
                 <button id="sc-commit" class="accent" title="Commit staged changes">Commit</button>
+                <button id="sc-blame" title="Show git blame for the selected file">Blame</button>
               </div>
               <div id="sc-status" role="status"></div>
               <div id="sc-sections">
@@ -1194,6 +1298,7 @@
               <button class="tab" data-tab="terminal" role="tab" aria-selected="false">Terminal</button>
               <button class="tab" data-tab="build" role="tab" aria-selected="false">Build</button>
               <button class="tab" data-tab="debug" role="tab" aria-selected="false">Debug Console</button>
+              <button class="tab" data-tab="impact" role="tab" aria-selected="false">Impact</button>
               <span class="spacer"></span>
               <button id="btn-panel-max" class="mini" title="Maximize panel" aria-label="Maximize panel" aria-pressed="false">Max</button>
               <button id="btn-panel-close" class="mini">&times;</button>
@@ -1221,25 +1326,40 @@
                 <span class="tc-terminal-title">Terminal</span>
                 <span id="terminal-status" class="tc-terminal-status" role="status">Not started</span>
                 <span class="spacer"></span>
-                <label for="ollama-model">Ollama model</label>
-                <input id="ollama-model" type="text" value="llama3.2" spellcheck="false" autocomplete="off" aria-label="Ollama model name" />
-                <button id="btn-ollama-run" class="tc-button tc-button--primary" type="button" title="Type a safe ollama run command into the terminal">Run in Ollama</button>
-                <button id="btn-terminal-clear" class="tc-button" type="button">Clear</button>
-                <button id="btn-terminal-restart" class="tc-button" type="button">Restart</button>
+                <button id="btn-terminal-to-editor" class="tc-button" type="button" title="Insert the selected terminal output into the active file">→ Editor</button>
+                <button id="btn-terminal-clear" class="tc-button" type="button" title="Clear terminal" aria-label="Clear terminal">⌫</button>
+                <button id="btn-terminal-restart" class="tc-button" type="button" title="Restart shell" aria-label="Restart shell">↻</button>
               </div>
               <div id="terminal-view" class="tc-terminal-view" role="region" aria-label="Integrated terminal"></div>
             </div>
             <div id="channel-build" class="tc-channel hidden">
-              <div class="tc-empty">
-                <strong>No build logs</strong>
-                <span>Build output will appear here when a build provider is configured for the workspace.</span>
+              <div class="tc-terminal-toolbar">
+                <span class="tc-terminal-title">Build</span>
+                <span id="build-status" class="tc-terminal-status" role="status">Not started</span>
+                <span class="spacer"></span>
+                <button id="btn-build-run" class="tc-button tc-button--primary" type="button" title="Run the configured build command">Build</button>
+                <button id="btn-project-build" class="tc-button hidden" type="button" title="Build the detected project (Cargo/npm/Go/Make)">Project Build</button>
+                <button id="btn-project-test" class="tc-button hidden" type="button" title="Run the detected project tests">Project Test</button>
+                <button id="btn-build-clear" class="tc-button" type="button" title="Clear build output" aria-label="Clear build output">⌫</button>
               </div>
+              <pre id="build-output" aria-label="Build output"></pre>
             </div>
             <div id="channel-debug" class="tc-channel hidden">
-              <div class="tc-empty">
-                <strong>No debug session</strong>
-                <span>Talos Crest currently runs programs without a debug adapter. Runtime output is available in Output.</span>
+              <div class="tc-terminal-toolbar">
+                <span class="tc-terminal-title">Debug Console</span>
+                <span id="debug-status" class="tc-terminal-status" role="status">No session yet</span>
+                <span class="spacer"></span>
+                <button id="btn-debug-clear" class="tc-button" type="button" title="Clear debug console" aria-label="Clear debug console">⌫</button>
               </div>
+              <pre id="debug-output" aria-label="Debug console output"></pre>
+            </div>
+            <div id="channel-impact" class="tc-channel hidden">
+              <div class="tc-terminal-toolbar">
+                <span class="tc-terminal-title">Change Impact</span>
+                <span class="spacer"></span>
+                <button id="btn-impact-clear" class="tc-button" type="button" title="Clear change impact" aria-label="Clear change impact">⌫</button>
+              </div>
+              <div id="change-impact-list" class="change-impact-list" aria-label="Verified change impact"></div>
             </div>
           </section>
         </div>
@@ -1316,6 +1436,24 @@
         <div class="workspace-dialog-actions">
           <button id="shell-confirm-no" type="button" value="cancel">Cancel</button>
           <button id="shell-confirm-yes" type="submit" class="accent" value="confirm">Confirm</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="ai-paste-dialog" class="workspace-dialog ai-paste-dialog" aria-label="Insert code into file">
+      <form id="ai-paste-form" method="dialog">
+        <header>
+          <strong>Insert code into file</strong>
+          <span class="spacer"></span>
+          <button id="ai-paste-close" type="button" class="mini" aria-label="Close">×</button>
+        </header>
+        <div id="ai-paste-status" class="workspace-dialog-status" role="status">Paste Ollama output, then insert it at the cursor.</div>
+        <textarea id="ai-paste-code" class="ai-paste-code" placeholder="Paste the code from Ollama here (Ctrl+V)…" aria-label="Code to insert" spellcheck="false"></textarea>
+        <label class="workspace-dialog-setting"><input id="ai-paste-strip" type="checkbox" checked /> Remove Markdown code fences and surrounding explanation</label>
+        <div class="workspace-dialog-actions">
+          <button id="ai-paste-read" type="button" title="Read the system clipboard into the box">Read clipboard</button>
+          <button id="ai-paste-newfile" type="button">New file</button>
+          <button id="ai-paste-replace" type="button" title="Overwrite the active file with this code">Replace file</button>
+          <button id="ai-paste-insert" type="submit" class="accent" value="insert">Insert at cursor</button>
         </div>
       </form>
     </dialog>
@@ -1413,8 +1551,13 @@
         <button id="sentinel-run-cargo-audit" class="mini">cargo audit</button>
         <button id="sentinel-run-gitleaks" class="mini">gitleaks</button>
         <button id="sentinel-run-osv-scanner" class="mini">osv-scanner</button>
+        <button id="sentinel-run-semgrep" class="mini">semgrep</button>
+        <button id="sentinel-run-trivy" class="mini">trivy</button>
+        <button id="sentinel-run-bandit" class="mini">bandit</button>
+        <button id="sentinel-run-pip-audit" class="mini">pip-audit</button>
         <button id="sentinel-export-json" class="mini">Export JSON</button>
         <button id="sentinel-export-html" class="mini">Export HTML</button>
+        <button id="sentinel-export-pdf" class="mini">Export PDF</button>
         <button id="sentinel-run" class="accent">Scan</button>
         <button id="sentinel-close" class="mini" aria-label="Close Talos Sentinel">×</button>
       </header>
@@ -1438,7 +1581,7 @@
         <input id="set-language-input" type="search" placeholder="Language name (e.g. TypeScript, Python, HTML)..." aria-label="Language name" />
         <button id="set-language-apply" class="accent">Apply</button>
       </div>
-      <div id="set-language-status" class="workspace-dialog-status" role="status">Choose a language for syntax highlighting and local checks.</div>
+      <div id="set-language-status" class="workspace-dialog-status" role="status">Languages are detected automatically. Choose a mode only to override the detected language.</div>
     </dialog>
     <dialog id="goto-line-dialog" class="workspace-dialog" aria-label="Go to Line">
       <form id="goto-line-form" method="dialog">
@@ -1899,6 +2042,49 @@
         <button id="error-rules-example" class="mini" title="Load an example rule">Load example</button>
         <button id="error-rules-reset" class="mini" title="Remove all custom rules">Remove custom rules</button>
         <button id="error-rules-apply" class="accent" title="Validate and save custom rules">Save and apply</button>
+      </div>
+    </dialog>
+    <dialog id="sql-workbench" class="sql-workbench" aria-label="Talos SQL Workbench">
+      <header>
+        <strong>Database</strong>
+        <span id="sql-db-name" class="sql-db-name" title="">No database</span>
+        <span class="spacer"></span>
+        <button id="sql-open-db" class="mini" title="Open an existing SQLite database file">Open database…</button>
+        <button id="sql-new-db" class="mini" title="Create a new SQLite database file">New database…</button>
+        <button id="sql-refresh" class="mini" title="Reload the schema">Refresh</button>
+        <button id="sql-workbench-close" class="mini" aria-label="Close SQL Workbench" title="Close">&times;</button>
+      </header>
+      <div class="sql-main">
+        <aside class="sql-schema-pane">
+          <div id="sql-tables" class="sql-tables"></div>
+        </aside>
+        <section class="sql-work-pane">
+          <label class="sr-only" for="sql-editor">SQL query editor</label>
+          <textarea id="sql-editor" rows="4" spellcheck="false" placeholder="SELECT * FROM students;  (Ctrl+Enter runs)"></textarea>
+          <div class="sql-query-bar">
+            <button id="sql-run" class="accent" title="Run the SQL (Ctrl+Enter)">▶ Run SQL</button>
+            <span id="sql-status" class="sql-status" role="status">Open or create a SQLite database to begin.</span>
+            <span class="spacer"></span>
+            <span id="sql-row-actions" class="hidden">
+              <button id="sql-insert-row" class="mini" title="Insert a row with column defaults">+ Row</button>
+            </span>
+          </div>
+          <div id="sql-grid-wrap" class="sql-grid-wrap"></div>
+        </section>
+      </div>
+    </dialog>
+    <dialog id="settings-dialog" class="workspace-dialog" aria-label="Talos settings">
+      <header>
+        <strong>Settings</strong>
+        <span class="spacer"></span>
+        <button id="settings-close" class="mini" aria-label="Close settings" title="Close">&times;</button>
+      </header>
+      <div class="settings-list">
+        <label><input id="set-autosave" type="checkbox"> Autosave files (3s after edits, only when the file is unchanged on disk)</label>
+        <label><input id="set-format-on-save" type="checkbox"> Format document on save (language server or built-in formatter)</label>
+        <label><input id="set-minimap" type="checkbox"> Show minimap</label>
+        <label><input id="set-restore-session" type="checkbox"> Restore editor session on startup</label>
+        <p class="settings-note">Theme, code font, and interface size live in the ⋯ menu (cycle items). Shortcuts are listed in the Keyboard Shortcuts dialog.</p>
       </div>
     </dialog>
     <div id="market" class="hidden">

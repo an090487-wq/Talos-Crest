@@ -1,0 +1,14 @@
+{
+  "id": "csharp",
+  "name": "C#",
+  "extensions": [
+    ".cs"
+  ],
+  "lsp": {
+    "command": "csharp-ls",
+    "args": []
+  },
+  "run": "if command -v csc >/dev/null 2>&1; then csc -nologo -out:{output}.exe {file}; else mcs -out:{output}.exe {file}; fi && mono {output}.exe; s=$?; rm -f {output}.exe; exit $s",
+  "build": "if command -v csc >/dev/null 2>&1; then csc -nologo -out:{output}.exe {file}; else mcs -out:{output}.exe {file}; fi",
+  "paths": []
+}

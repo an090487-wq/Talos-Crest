@@ -1,0 +1,15 @@
+{
+  "id": "elixir",
+  "name": "Elixir",
+  "extensions": [
+    ".exs",
+    ".ex"
+  ],
+  "lsp": {
+    "command": "elixir-ls",
+    "args": []
+  },
+  "run": "elixir {file}",
+  "build": null,
+  "paths": []
+}

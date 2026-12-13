@@ -1,0 +1,14 @@
+{
+  "id": "sql",
+  "name": "SQL",
+  "extensions": [
+    ".sql"
+  ],
+  "lsp": {
+    "command": "sqls",
+    "args": []
+  },
+  "run": "sqlite3 -batch :memory: < {file}",
+  "build": null,
+  "paths": []
+}

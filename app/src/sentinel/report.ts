@@ -1,9 +1,6 @@
 import type { SentinelReport } from "./types";
 
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] || c));
-}
-
+// Existing JSON export
 export function reportToJson(report: SentinelReport): string {
   return JSON.stringify({
     generatedAt: new Date().toISOString(),
@@ -12,12 +9,12 @@ export function reportToJson(report: SentinelReport): string {
     coverage: report.coverage,
     findings: report.findings.map((f) => ({
       ...f,
-      // Evidence is already masked by rules; keep field but never include raw secrets.
       evidence: f.evidence,
     })),
   }, null, 2);
 }
 
+// Existing HTML export
 export function reportToHtml(report: SentinelReport): string {
   const rows = report.findings.map((f) => `<tr>
     <td>${escapeHtml(f.severity)}</td><td>${escapeHtml(f.confidence)}</td><td>${escapeHtml(f.category)}</td>
@@ -41,4 +38,60 @@ export function reportToHtml(report: SentinelReport): string {
   <table><thead><tr><th>Severity</th><th>Confidence</th><th>Category</th><th>Title</th><th>Location</th><th>Message</th><th>Remediation</th><th>Status</th></tr></thead>
   <tbody>${rows || '<tr><td colspan="8">No findings in analyzed scope.</td></tr>'}</tbody></table>
   </body></html>`;
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] || c));
+}
+
+// Minimal PDF export. Returns raw bytes (never a data-URI string), with each
+// line as its own text-showing operation and xref offsets measured from the
+// actual object positions, so strict readers accept the file as-is.
+export function reportToPdfBytes(report: SentinelReport): Uint8Array<ArrayBuffer> {
+  const ascii = (value: string): string =>
+    value.replace(/[^\x20-\x7E]/g, (ch) => (ch === "\n" ? "\n" : "?"));
+  const lines: string[] = [
+    "Talos Sentinel Report",
+    `Score: ${report.score.score}/100 (${report.score.label})`,
+    report.score.explanation,
+    `Coverage: ${report.coverage.filesAnalyzed}/${report.coverage.filesDiscovered} analyzed`,
+    `Limitations: ${report.coverage.limitations.join(", ")}`,
+    `Findings: ${report.findings.length}`,
+    "No raw secrets or source code included.",
+  ].flatMap((line) => ascii(line).split("\n"));
+
+  const escapePdfString = (line: string): string =>
+    line.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+  const contentStream = [
+    "BT",
+    "/F1 12 Tf",
+    "72 750 Td",
+    "14 TL",
+    ...lines.map((line, index) => `${index > 0 ? "T* " : ""}(${escapePdfString(line)}) Tj`),
+    "ET",
+  ].join("\n");
+
+  // All content is ASCII after sanitization, so string length == byte length.
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >>",
+    `<< /Length ${contentStream.length} >>\nstream\n${contentStream}\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  objects.forEach((body, index) => {
+    offsets.push(pdf.length);
+    pdf += `${index + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xrefOffset = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets) {
+    pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+
+  return new TextEncoder().encode(pdf);
 }

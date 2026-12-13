@@ -1,0 +1,11 @@
+{
+  "id": "assembly",
+  "name": "Assembly (NASM)",
+  "extensions": [
+    ".asm",
+    ".nasm"
+  ],
+  "run": "nasm -f elf64 {file} -o {output}.o && ld {output}.o -o {output} && {output}; s=$?; rm -f {output}.o; exit $s",
+  "build": "nasm -f elf64 {file} -o {output}.o && ld {output}.o -o {output}",
+  "paths": []
+}

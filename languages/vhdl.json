@@ -1,0 +1,11 @@
+{
+  "id": "vhdl",
+  "name": "VHDL",
+  "extensions": [
+    ".vhd",
+    ".vhdl"
+  ],
+  "run": "d=$(mktemp -d) && n=$(basename {file}) && n=${n%.*} && ghdl -a --workdir=\"$d\" {file} && ghdl -e --workdir=\"$d\" \"$n\" && ghdl -r --workdir=\"$d\" \"$n\"; s=$?; rm -rf \"$d\"; exit $s",
+  "build": "mkdir -p {output}.build && n=$(basename {file}) && n=${n%.*} && ghdl -a --workdir={output}.build {file} && ghdl -e --workdir={output}.build \"$n\"",
+  "paths": []
+}

@@ -1,0 +1,10 @@
+{
+  "id": "coffeescript",
+  "name": "CoffeeScript",
+  "extensions": [
+    ".coffee"
+  ],
+  "run": "coffee {file}",
+  "build": null,
+  "paths": []
+}

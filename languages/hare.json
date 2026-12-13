@@ -1,0 +1,10 @@
+{
+  "id": "hare",
+  "name": "Hare",
+  "extensions": [
+    ".ha"
+  ],
+  "run": "hare run {file}",
+  "build": "hare build -o {output} {file}",
+  "paths": []
+}

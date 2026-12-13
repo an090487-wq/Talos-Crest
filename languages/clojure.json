@@ -1,0 +1,15 @@
+{
+  "id": "clojure",
+  "name": "Clojure",
+  "extensions": [
+    ".clj",
+    ".cljs"
+  ],
+  "lsp": {
+    "command": "clojure-lsp",
+    "args": []
+  },
+  "run": "clojure {file}",
+  "build": null,
+  "paths": []
+}

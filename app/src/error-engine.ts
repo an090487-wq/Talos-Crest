@@ -35,7 +35,9 @@ function loadCustomRules(): ErrorRule[] {
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isErrorRule).slice(0, CUSTOM_RULE_LIMIT).map((rule) => ({
+    return parsed
+      .filter((candidate) => isErrorRule(candidate) && !patternRisk(candidate.pattern))
+      .slice(0, CUSTOM_RULE_LIMIT).map((rule) => ({
       ...rule,
       id: `custom.${rule.id.replace(/^custom\./, "")}`,
       builtin: false,
@@ -161,7 +163,46 @@ function validateRule(candidate: unknown, index: number, seen: Set<string>): str
   } catch (error) {
     return `Rule ${index + 1}: invalid pattern (${String(error)}).`;
   }
+  if (patternRisk(rule.pattern)) {
+    return `Rule ${index + 1}: pattern risks catastrophic backtracking (nested quantifiers or quantified backreferences). Simplify it so a scan cannot freeze the editor.`;
+  }
   return null;
+}
+
+/**
+ * Heuristic guard against exponential-backtracking patterns. A single
+ * regex exec cannot be interrupted once started, so dangerous shapes are
+ * rejected before they ever reach the scan loop (and filtered out when
+ * loading previously saved rules). This is a denylist of the classic
+ * shapes, not a proof of safety — the scan time budget below is the
+ * second line of defense.
+ */
+export function patternRisk(pattern: string): boolean {
+  // Group whose body contains a quantifier and is itself quantified:
+  // (a+)+  (.*)*  (\w+\s?)*  ((a|b)+)+
+  if (/\((?:\\.|[^()\\])*?[+*](?:\\.|[^()\\])*?\)[+*]/.test(pattern)) return true;
+  // Quantified backreference: (\w+) \1+  style self-feeding loops.
+  if (/\\[1-9]\s*[+*]/.test(pattern)) return true;
+  // Quantified alternation whose branches overlap ((a|aa)+, (a|a?)+): the
+  // same input can be split between branches exponentially many ways.
+  for (const match of pattern.matchAll(/\(([^()]*)\)([+*])/g)) {
+    const alternatives = match[1].split("|").map((part) => part.trim()).filter(Boolean);
+    if (alternatives.length < 2) continue;
+    const plain = alternatives.map((part) => part.replace(/\\(.)/g, "$1").replace(/[+*?]/g, ""));
+    for (let i = 0; i < plain.length; i++) {
+      for (let j = 0; j < plain.length; j++) {
+        if (i !== j && plain[i] && plain[j].startsWith(plain[i])) return true;
+      }
+    }
+  }
+  return false;
+}
+
+let lastScanExceededBudget = false;
+
+/** Whether the most recent scan stopped early at its time budget. */
+export function errorEngineBudgetExceeded(): boolean {
+  return lastScanExceededBudget;
 }
 
 interface MaskRange {
@@ -239,19 +280,29 @@ function scanRule(
   return diagnostics;
 }
 
-/** Run every enabled rule that applies to `language`. Results are bounded. */
+const SCAN_TIME_BUDGET_MS = 200;
+
+/** Run every enabled rule that applies to `language`. Results are bounded
+ *  both by count and by a wall-clock budget between rules (a single regex
+ *  exec cannot be interrupted, hence the patternRisk rejection above). */
 export function scanWithErrorEngine(
   state: EditorState,
   language: string,
   limit = DEFAULT_LIMIT
 ): Diagnostic[] {
   const budget = Math.max(0, Math.min(limit, DEFAULT_LIMIT));
+  lastScanExceededBudget = false;
   if (budget === 0 || state.doc.length === 0) return [];
   const text = state.doc.sliceString(0, Math.min(state.doc.length, MAX_SCAN_CHARS));
   const ranges = maskedRanges(state);
   const diagnostics: Diagnostic[] = [];
+  const startedAt = performance.now();
   for (const rule of getErrorRules()) {
     if (!rule.enabled || !ruleMatchesLanguage(rule, language)) continue;
+    if (performance.now() - startedAt > SCAN_TIME_BUDGET_MS) {
+      lastScanExceededBudget = true;
+      break;
+    }
     diagnostics.push(...scanRule(text, rule, ranges, budget - diagnostics.length));
     if (diagnostics.length >= budget) break;
   }
@@ -262,5 +313,8 @@ export function errorEngineAvailability(language: string): string {
   const active = getErrorRules().filter(
     (rule) => rule.enabled && ruleMatchesLanguage(rule, language)
   ).length;
-  return `${active} local rule${active === 1 ? "" : "s"} active for ${language || "Plain text"}; matches in ${MASKED_KINDS} are ignored.`;
+  const budgetNote = lastScanExceededBudget
+    ? " The last scan stopped at its time budget; results may be partial."
+    : "";
+  return `${active} local rule${active === 1 ? "" : "s"} active for ${language || "Plain text"}; matches in ${MASKED_KINDS} are ignored.${budgetNote}`;
 }

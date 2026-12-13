@@ -114,6 +114,7 @@ export interface SandboxReport {
 type Ecosystem = "npm" | "python" | "cargo" | "go" | "generic";
 
 interface Declaration {
+  ecosystem: Ecosystem;
   specs: string[];
   sources: string[];
   checks: VersionCheck[];
@@ -133,7 +134,7 @@ function ecosystemOf(name: string): Ecosystem {
 function splitRequirement(line: string): { name: string; spec: string } | null {
   const cleaned = line.split("#")[0].trim();
   if (!cleaned || cleaned.startsWith("-")) return null;
-  const match = /^([A-Za-z0-9][A-Za-z0-9_.-]*)\s*(.*)$/.exec(cleaned);
+  const match = /^([A-Za-z0-9][A-Za-z0-9_.-]*)(?:\[[^\]]*\])?\s*(.*)$/.exec(cleaned);
   if (!match) return null;
   return { name: match[1], spec: match[2].trim() || "any" };
 }
@@ -308,13 +309,13 @@ function pnpmLockVersions(content: string): Map<string, string> {
     let version = "";
     if (key.startsWith("/")) {
       const parts = key.split("/").filter(Boolean);
-      version = parts.pop() ?? "";
+      version = (parts.pop() ?? "").split("(")[0];
       name = parts.join("/");
     } else {
       const at = key.lastIndexOf("@");
       if (at > 0) {
         name = key.slice(0, at);
-        version = key.slice(at + 1);
+        version = key.slice(at + 1).split("(")[0];
       }
     }
     if (name && /^\d/.test(version)) result.set(name, version);
@@ -322,18 +323,24 @@ function pnpmLockVersions(content: string): Map<string, string> {
   return result;
 }
 
+function lockedKey(ecosystem: Ecosystem, name: string): string {
+  return `${ecosystem}:${name}`;
+}
+
 function lockedVersions(manifests: ManifestLike[]): Map<string, string> {
   const result = new Map<string, string>();
+  const store = (ecosystem: Ecosystem, name: string, version: string) =>
+    result.set(lockedKey(ecosystem, name), version);
   for (const manifest of manifests) {
     switch (manifest.name.toLowerCase()) {
       case "package-lock.json":
-        for (const [name, version] of packageLockVersions(manifest.content)) result.set(name, version);
+        for (const [name, version] of packageLockVersions(manifest.content)) store("npm", name, version);
         break;
       case "yarn.lock":
-        for (const [name, version] of yarnLockVersions(manifest.content)) result.set(name, version);
+        for (const [name, version] of yarnLockVersions(manifest.content)) store("npm", name, version);
         break;
       case "pnpm-lock.yaml":
-        for (const [name, version] of pnpmLockVersions(manifest.content)) result.set(name, version);
+        for (const [name, version] of pnpmLockVersions(manifest.content)) store("npm", name, version);
         break;
       case "cargo.lock": {
         let name = "";
@@ -342,7 +349,7 @@ function lockedVersions(manifests: ManifestLike[]): Map<string, string> {
           if (line.startsWith("name = ")) {
             name = line.slice(7).replace(/"/g, "");
           } else if (line.startsWith("version = ") && name) {
-            result.set(name, line.slice(10).replace(/"/g, ""));
+            store("cargo", name, line.slice(10).replace(/"/g, ""));
             name = "";
           }
         }
@@ -352,14 +359,14 @@ function lockedVersions(manifests: ManifestLike[]): Map<string, string> {
         for (const raw of manifest.content.split(/\r?\n/)) {
           const parts = raw.trim().split(/\s+/);
           const version = parts[1]?.replace(/\/go\.mod$/, "") ?? "";
-          if (parts.length >= 2 && /^v\d/.test(version)) result.set(parts[0], version);
+          if (parts.length >= 2 && /^v\d/.test(version)) store("go", parts[0], version);
         }
         break;
       case "requirements.txt":
         for (const raw of manifest.content.split(/\r?\n/)) {
           const requirement = splitRequirement(raw);
           if (requirement && requirement.spec.startsWith("==")) {
-            result.set(requirement.name, requirement.spec.slice(2));
+            store("python", requirement.name, requirement.spec.slice(2).split(";")[0].trim());
           }
         }
         break;
@@ -436,7 +443,9 @@ function unpinnedVersion(): VersionCheck {
 }
 
 function classifySpec(spec: string, ecosystem: Ecosystem): VersionCheck {
-  const value = spec.trim();
+  // Python environment markers (`; python_version > "3.8"`) constrain where a
+  // requirement applies, not which version it pins; classify the spec itself.
+  const value = (ecosystem === "python" ? spec.split(";")[0] : spec).trim();
   const lower = value.toLowerCase();
   if (
     !value || lower === "any" || lower === "*" || lower === "latest" ||
@@ -453,6 +462,15 @@ function classifySpec(spec: string, ecosystem: Ecosystem): VersionCheck {
   }
 
   if (ecosystem === "python") {
+    const compatible = /^~=\s*(v?\d+(?:\.\d+)*)$/.exec(value);
+    if (compatible) {
+      const base = compatible[1];
+      const upper = bumpVersion(base, Math.max(0, versionParts(base).length - 2));
+      return {
+        pinned: true,
+        matches: (locked) => compareVersions(locked, base) >= 0 && compareVersions(locked, upper) < 0,
+      };
+    }
     const exact = /^==\s*(v?\d+(?:\.\d+)*)$/.exec(value);
     if (exact) return { pinned: true, matches: (locked) => compareVersions(locked, exact[1]) === 0 };
     if (/^v?\d+(?:\.\d+)*$/.test(value)) {
@@ -504,6 +522,12 @@ function classifySpec(spec: string, ecosystem: Ecosystem): VersionCheck {
   }
   const parts = value.split(/[\s,]+/).filter(Boolean);
   if (parts.length && parts.every((part) => /^(>=|<=|>|<|=)?\s*v?\d+(?:\.\d+)*$/.test(part))) {
+    // A bare partial version inside a set ("1.2") is a range in npm, not an
+    // exact pin; only exact three-part bare versions may act as `=`.
+    const allVerifiable = parts.every((part) =>
+      /^(>=|<=|>|<|=)/.test(part) || /^v?\d+\.\d+\.\d+$/.test(part),
+    );
+    if (!allVerifiable) return unpinnedVersion();
     const checks = parts.map((part) =>
       /^(>=|<=|>|<|=)/.test(part) ? part : `=${part}`,
     );
@@ -535,10 +559,14 @@ export function analyzeSandbox(manifests: ManifestLike[]): SandboxReport {
     }
     for (const [name, spec] of parsed) {
       count++;
-      const check = classifySpec(spec, ecosystemOf(manifest.name));
-      const existing = declarations.get(name);
+      const ecosystem = ecosystemOf(manifest.name);
+      const check = classifySpec(spec, ecosystem);
+      // Names only collide within an ecosystem: an npm `uuid` and a Python
+      // `uuid` are different packages and must never merge into one finding.
+      const key = lockedKey(ecosystem, name);
+      const existing = declarations.get(key);
       if (!existing) {
-        declarations.set(name, { specs: [spec], sources: [manifest.path], checks: [check] });
+        declarations.set(key, { ecosystem, specs: [spec], sources: [manifest.path], checks: [check] });
         continue;
       }
       if (!existing.sources.includes(manifest.path)) existing.sources.push(manifest.path);
@@ -550,12 +578,29 @@ export function analyzeSandbox(manifests: ManifestLike[]): SandboxReport {
   }
 
   const locked = lockedVersions(manifests);
-  const hasLockfile = manifests.some((manifest) =>
-    ["package-lock.json", "yarn.lock", "pnpm-lock.yaml", "cargo.lock", "go.sum", "requirements.txt"]
-      .includes(manifest.name.toLowerCase()),
-  );
+  const lockfileEcosystems = new Set<Ecosystem>();
+  for (const manifest of manifests) {
+    switch (manifest.name.toLowerCase()) {
+      case "package-lock.json":
+      case "yarn.lock":
+      case "pnpm-lock.yaml":
+        lockfileEcosystems.add("npm");
+        break;
+      case "cargo.lock":
+        lockfileEcosystems.add("cargo");
+        break;
+      case "go.sum":
+        lockfileEcosystems.add("go");
+        break;
+      case "requirements.txt":
+        lockfileEcosystems.add("python");
+        break;
+    }
+  }
+  const hasLockfile = lockfileEcosystems.size > 0;
 
-  for (const [name, declaration] of declarations) {
+  for (const [key, declaration] of declarations) {
+    const name = key.slice(key.indexOf(":") + 1);
     if (declaration.specs.length > 1) {
       findings.push({
         severity: "critical",
@@ -577,7 +622,7 @@ export function analyzeSandbox(manifests: ManifestLike[]): SandboxReport {
         return;
       }
       hasVerifiableSpec = true;
-      const version = locked.get(name);
+      const version = locked.get(key);
       if (version && !check.matches(version)) {
         findings.push({
           severity: "critical",
@@ -587,7 +632,7 @@ export function analyzeSandbox(manifests: ManifestLike[]): SandboxReport {
         });
       }
     });
-    if (hasVerifiableSpec && hasLockfile && !locked.has(name)) {
+    if (hasVerifiableSpec && lockfileEcosystems.has(declaration.ecosystem) && !locked.has(key)) {
       findings.push({
         severity: "warning",
         package: name,
@@ -663,18 +708,28 @@ function levelOf(risk: number): DebtLevel {
   return "Critical";
 }
 
+function isTrivialLine(normalized: string): boolean {
+  // Braces, parens, and other punctuation-only or very short lines repeat in
+  // every file by construction; counting them as duplication is pure noise.
+  return normalized.length < 8;
+}
+
 export function analyzeDebt(sources: SourceLike[]): DebtReport {
   const normalizedCounts = new Map<string, number>();
   for (const source of sources) {
     for (const line of source.content.split(/\r?\n/)) {
       if (skipLine(line, source.extension)) continue;
       const normalized = normalizeLine(line);
+      if (isTrivialLine(normalized)) continue;
       normalizedCounts.set(normalized, (normalizedCounts.get(normalized) ?? 0) + 1);
     }
   }
 
   const files: DebtFile[] = sources.map((source) => {
-    const lines = source.content.split(/\r?\n/).length;
+    const splitLines = source.content.split(/\r?\n/);
+    const lines = source.content === ""
+      ? 0
+      : splitLines.length - (source.content.endsWith("\n") ? 1 : 0);
     const branch = source.extension === "py" ? PY_BRANCH : JS_BRANCH;
     let complexity = 1;
     let duplicated = 0;
@@ -685,7 +740,7 @@ export function analyzeDebt(sources: SourceLike[]): DebtReport {
       if (matches) complexity += matches.length;
       if (line.length > 120) longLines++;
       if (/\b(TODO|FIXME|HACK|XXX)\b/.test(line)) markers++;
-      if (!skipLine(line, source.extension) && (normalizedCounts.get(normalizeLine(line)) ?? 0) > 1) {
+      if (!skipLine(line, source.extension) && !isTrivialLine(normalizeLine(line)) && (normalizedCounts.get(normalizeLine(line)) ?? 0) > 1) {
         duplicated++;
       }
     }

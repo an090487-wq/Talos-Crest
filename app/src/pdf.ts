@@ -24,6 +24,9 @@ let zoom = 1.2;
 let fitMode = true;
 let want = 0;
 let chain: Promise<void> = Promise.resolve();
+// Incremented on every open/close so a slow earlier open cannot overwrite a
+// newer PDF (or resurrect a closed one) when its awaits settle out of order.
+let openGeneration = 0;
 
 const $ = (id: string) => document.getElementById(id)!;
 
@@ -35,33 +38,51 @@ function schedule() {
 
 async function render() {
   if (!doc) return;
-  const page = await doc.getPage(pageNum);
-  const dpr = window.devicePixelRatio || 1;
-  const viewport = page.getViewport({ scale: zoom * dpr });
-  const canvas = $("pdf-canvas") as HTMLCanvasElement;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  canvas.width = Math.floor(viewport.width);
-  canvas.height = Math.floor(viewport.height);
-  canvas.style.width = Math.floor(viewport.width / dpr) + "px";
-  canvas.style.height = Math.floor(viewport.height / dpr) + "px";
-  await page.render({ canvasContext: ctx, viewport }).promise;
+  const requestedPage = pageNum;
+  const requestedZoom = zoom;
+  try {
+    const page = await doc.getPage(requestedPage);
+    const dpr = window.devicePixelRatio || 1;
+    const viewport = page.getViewport({ scale: requestedZoom * dpr });
+    const canvas = $("pdf-canvas") as HTMLCanvasElement;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+    canvas.style.width = Math.floor(viewport.width / dpr) + "px";
+    canvas.style.height = Math.floor(viewport.height / dpr) + "px";
+    await page.render({ canvasContext: ctx, viewport }).promise;
+  } catch (error) {
+    // A failed page must say so instead of leaving a silent blank canvas.
+    console.warn("PDF page render failed.", error);
+    if (requestedPage === pageNum) {
+      $("pdf-total").textContent = "render failed";
+    }
+    return;
+  }
+  // A newer request supersedes this one (renders run sequentially, so its
+  // output is already in place); only the current page updates chrome.
+  if (requestedPage !== pageNum || requestedZoom !== zoom) return;
   const pageInput = $("pdf-page") as HTMLInputElement;
-  pageInput.value = String(pageNum);
+  pageInput.value = String(requestedPage);
   pageInput.max = String(doc.numPages);
   $("pdf-total").textContent = "/ " + doc.numPages;
-  ($("pdf-prev") as HTMLButtonElement).disabled = pageNum <= 1;
-  ($("pdf-next") as HTMLButtonElement).disabled = pageNum >= doc.numPages;
+  ($("pdf-prev") as HTMLButtonElement).disabled = requestedPage <= 1;
+  ($("pdf-next") as HTMLButtonElement).disabled = requestedPage >= doc.numPages;
   if (pdfPath) {
-    setWindowValue("talos.pdf-position:" + pdfPath, JSON.stringify({ page: pageNum, zoom }));
+    setWindowValue("talos.pdf-position:" + pdfPath, JSON.stringify({ page: requestedPage, zoom: requestedZoom }));
   }
 }
 
 function fitToPane() {
   if (!doc) return;
+  const requestedPage = pageNum;
   void doc
-    .getPage(pageNum)
+    .getPage(requestedPage)
     .then((page: { getViewport(options: { scale: number }): { width: number; height: number } }) => {
+      // The user changed pages while this lookup was in flight; fitting the
+      // old page's aspect ratio onto the new page would zoom it wrongly.
+      if (requestedPage !== pageNum) return;
       const viewport = page.getViewport({ scale: 1 });
       const available = $("pdf-view").clientWidth - 40;
       if (available <= 0) return;
@@ -90,10 +111,32 @@ function setPdfFocused(focused: boolean, persist = true) {
 }
 
 export async function openPdf(path: string) {
+  const generation = ++openGeneration;
+  try {
+    await openPdfInner(path, generation);
+  } catch (error) {
+    if (generation !== openGeneration) return;
+    console.error("Could not open PDF:", error);
+    $("pdf-name").textContent = fileNameFromPath(path);
+    $("pdf-total").textContent = "open failed";
+    $("pdf-pane").classList.remove("hidden");
+    document.dispatchEvent(new CustomEvent("talos:open-error", {
+      detail: `Could not open ${fileNameFromPath(path)}: ${String(error)}`,
+    }));
+  }
+}
+
+async function openPdfInner(path: string, generation: number) {
   const pdfjs = await loadPdfJs();
   const buf = await readBytes(path);
+  if (generation !== openGeneration) return;
   if (doc) await doc.destroy();
-  doc = await pdfjs.getDocument({ data: buf }).promise;
+  const loaded = await pdfjs.getDocument({ data: buf }).promise;
+  if (generation !== openGeneration) {
+    await loaded.destroy();
+    return;
+  }
+  doc = loaded;
   pageNum = 1;
   zoom = 1.2;
   fitMode = true;
@@ -129,6 +172,7 @@ export async function openPdf(path: string) {
 }
 
 export function closePdf() {
+  openGeneration += 1;
   if (doc) void doc.destroy();
   doc = null;
   setPdfFocused(false, false);

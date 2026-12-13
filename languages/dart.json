@@ -1,0 +1,16 @@
+{
+  "id": "dart",
+  "name": "Dart",
+  "extensions": [
+    ".dart"
+  ],
+  "lsp": {
+    "command": "dart",
+    "args": [
+      "language-server"
+    ]
+  },
+  "run": "dart run {file}",
+  "build": "dart compile exe {file} -o {output}",
+  "paths": []
+}

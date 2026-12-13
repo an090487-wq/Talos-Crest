@@ -1,0 +1,10 @@
+{
+  "id": "racket",
+  "name": "Racket",
+  "extensions": [
+    ".rkt"
+  ],
+  "run": "racket {file}",
+  "build": null,
+  "paths": []
+}

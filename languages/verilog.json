@@ -1,0 +1,15 @@
+{
+  "id": "verilog",
+  "name": "Verilog",
+  "extensions": [
+    ".v",
+    ".sv"
+  ],
+  "lsp": {
+    "command": "verible-verilog-ls",
+    "args": []
+  },
+  "run": "iverilog {file} -o {output} && vvp {output}",
+  "build": "iverilog {file} -o {output}",
+  "paths": []
+}

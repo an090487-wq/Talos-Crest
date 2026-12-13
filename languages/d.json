@@ -1,0 +1,14 @@
+{
+  "id": "d",
+  "name": "D",
+  "extensions": [
+    ".d"
+  ],
+  "lsp": {
+    "command": "serve-d",
+    "args": []
+  },
+  "run": "d=$(mktemp -d) && dmd -od=\"$d\" -of=\"$d/main\" {file} && \"$d/main\"; s=$?; rm -rf \"$d\"; exit $s",
+  "build": "mkdir -p {output}.build && dmd -od={output}.build -of={output} {file}",
+  "paths": []
+}

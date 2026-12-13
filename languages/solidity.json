@@ -1,0 +1,10 @@
+{
+  "id": "solidity",
+  "name": "Solidity",
+  "extensions": [
+    ".sol"
+  ],
+  "run": "solc --bin {file}",
+  "build": "solc --bin {file}",
+  "paths": []
+}

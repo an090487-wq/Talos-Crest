@@ -1,0 +1,10 @@
+{
+  "id": "vala",
+  "name": "Vala",
+  "extensions": [
+    ".vala"
+  ],
+  "run": "mkdir -p {output}.build && valac --directory={output}.build {file} -o {output} && {output}; s=$?; rm -rf {output}.build; exit $s",
+  "build": "mkdir -p {output}.build && valac --directory={output}.build {file} -o {output}",
+  "paths": []
+}

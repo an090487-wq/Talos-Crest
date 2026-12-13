@@ -1,0 +1,19 @@
+{
+  "id": "fortran",
+  "name": "Fortran",
+  "extensions": [
+    ".f90",
+    ".f95",
+    ".f03",
+    ".f08",
+    ".for",
+    ".f"
+  ],
+  "lsp": {
+    "command": "fortls",
+    "args": []
+  },
+  "run": "gfortran {file} -o {output} && {output}",
+  "build": "gfortran {file} -o {output}",
+  "paths": []
+}
