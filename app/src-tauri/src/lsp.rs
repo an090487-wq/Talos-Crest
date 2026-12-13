@@ -39,8 +39,11 @@ mod desktop {
         pub language_name: String,
         pub command: String,
         pub args: Vec<String>,
-        /// True only when the executable can actually be found on PATH.
+        /// True only when the executable can actually be found (PATH or a
+        /// Talos-managed install under the app data directory).
         pub available: bool,
+        /// Extra environment for managed installs (e.g. PYTHONPATH).
+        pub env: Vec<(String, String)>,
     }
 
     #[derive(Clone, Serialize)]
@@ -88,6 +91,71 @@ mod desktop {
         {
             crate::find_on_path(command)
         }
+    }
+
+    fn managed_lsp_dir(app: &tauri::AppHandle, language_id: &str) -> Result<PathBuf, String> {
+        app.path()
+            .app_data_dir()
+            .map(|dir| dir.join("lsps").join(language_id))
+            .map_err(|error| format!("could not locate Talos data directory: {error}"))
+    }
+
+    /// Resolves a Talos-managed server install under `dir`, if present.
+    /// Pure path logic (tool paths injected) so it is unit-testable.
+    pub(crate) fn managed_entry_for(
+        dir: &Path,
+        language_id: &str,
+        node: Option<&Path>,
+        python: Option<&Path>,
+    ) -> Option<(PathBuf, Vec<String>, Vec<(String, String)>)> {
+        match language_id {
+            "typescript" | "javascript" => {
+                let node = node?;
+                let entry = dir
+                    .join("node_modules")
+                    .join("typescript-language-server")
+                    .join("lib")
+                    .join("cli.mjs");
+                if entry.is_file() {
+                    Some((
+                        node.to_path_buf(),
+                        vec![entry.to_string_lossy().into_owned(), "--stdio".to_string()],
+                        Vec::new(),
+                    ))
+                } else {
+                    None
+                }
+            }
+            "python" => {
+                let python = python?;
+                if dir.join("pylsp").is_dir() || dir.join("bin").join("pylsp").is_file() {
+                    let existing = std::env::var("PYTHONPATH").unwrap_or_default();
+                    let value = if existing.is_empty() {
+                        dir.to_string_lossy().into_owned()
+                    } else {
+                        format!("{}:{}", dir.display(), existing)
+                    };
+                    Some((
+                        python.to_path_buf(),
+                        vec!["-m".to_string(), "pylsp".to_string()],
+                        vec![("PYTHONPATH".to_string(), value)],
+                    ))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn managed_server_entry(
+        app: &tauri::AppHandle,
+        language: &talos_core::language::Language,
+    ) -> Option<(PathBuf, Vec<String>, Vec<(String, String)>)> {
+        let dir = managed_lsp_dir(app, &language.id).ok()?;
+        let node = crate::find_on_path("node");
+        let python = crate::find_on_path("python3").or_else(|| crate::find_on_path("python"));
+        managed_entry_for(&dir, &language.id, node.as_deref(), python.as_deref())
     }
 
     /// Serializes one JSON-RPC value with the LSP `Content-Length` header.
@@ -150,12 +218,25 @@ mod desktop {
         let language =
             crate::resolve_language_for_path(resources.as_deref(), Path::new(&path)).ok()?;
         let config = language.lsp.as_ref()?;
+        if server_program(&config.command).is_none() {
+            if let Some((program, args, env)) = managed_server_entry(&app, &language) {
+                return Some(LspServerInfo {
+                    language_id: language.id.clone(),
+                    language_name: language.name.clone(),
+                    command: program.to_string_lossy().into_owned(),
+                    args,
+                    available: true,
+                    env,
+                });
+            }
+        }
         Some(LspServerInfo {
             language_id: language.id.clone(),
             language_name: language.name.clone(),
             command: config.command.clone(),
             args: config.args.clone(),
             available: server_program(&config.command).is_some(),
+            env: Vec::new(),
         })
     }
 
@@ -175,16 +256,19 @@ mod desktop {
                 language.name
             )
         })?;
-        let program = server_program(&config.command).ok_or_else(|| {
-            format!(
-                "{} language server '{}' is not installed on this machine.",
-                language.name, config.command
-            )
-        })?;
+        let (program, args, envs) = match server_program(&config.command) {
+            Some(program) => (program, config.args.clone(), Vec::new()),
+            None => managed_server_entry(&app, &language).ok_or_else(|| {
+                format!(
+                    "{} language server '{}' is not installed on this machine.",
+                    language.name, config.command
+                )
+            })?,
+        };
 
         let mut command = Command::new(&program);
         command
-            .args(&config.args)
+            .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -208,6 +292,11 @@ mod desktop {
             }
         }
 
+        // Managed-install environment (e.g. pylsp PYTHONPATH) is applied
+        // last so AppImage mount cleanup above cannot strip it.
+        for (key, value) in &envs {
+            command.env(key, value);
+        }
         let mut child = command.spawn().map_err(|error| {
             format!(
                 "could not start {} language server '{}': {error}",
@@ -277,6 +366,145 @@ mod desktop {
         Ok(session)
     }
 
+    fn run_lsp_install(command: Command, label: &str) -> Result<(), String> {
+        let out = crate::run_captured_bounded(command, std::time::Duration::from_secs(300))
+            .map_err(|error| format!("could not run {label} installer: {error}"))?;
+        if out.code == 0 {
+            return Ok(());
+        }
+        let mut detail = out.stderr;
+        if detail.trim().is_empty() {
+            detail = out.stdout;
+        }
+        let tail: String = detail.chars().rev().take(600).collect::<String>().chars().rev().collect();
+        Err(format!("{label} install failed: {tail}"))
+    }
+
+    fn npm_cli_js(node: &Path) -> Option<PathBuf> {
+        let bin_dir = node.parent()?;
+        [
+            bin_dir.join("..").join("lib").join("node_modules").join("npm").join("bin").join("npm-cli.js"),
+            bin_dir.join("..").join("node_modules").join("npm").join("bin").join("npm-cli.js"),
+        ]
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+    }
+
+    fn lsp_ensure_server_sync(
+        app: &tauri::AppHandle,
+        language_id: &str,
+    ) -> Result<LspServerInfo, String> {
+        let resources = app.path().resource_dir().ok();
+        let language =
+            crate::resolve_language_for_source(resources.as_deref(), Some(language_id), None)?;
+        let config = language.lsp.clone().ok_or_else(|| {
+            format!(
+                "{} has no language server configured; only Talos local checks are available.",
+                language.name
+            )
+        })?;
+        let info = |command: String, args: Vec<String>, env: Vec<(String, String)>, available: bool| {
+            LspServerInfo {
+                language_id: language.id.clone(),
+                language_name: language.name.clone(),
+                command,
+                args,
+                available,
+                env,
+            }
+        };
+        if server_program(&config.command).is_some() {
+            return Ok(info(config.command.clone(), config.args.clone(), Vec::new(), true));
+        }
+        if let Some((program, args, env)) = managed_server_entry(app, &language) {
+            return Ok(info(program.to_string_lossy().into_owned(), args, env, true));
+        }
+        let dir = managed_lsp_dir(app, &language.id)?;
+        std::fs::create_dir_all(&dir)
+            .map_err(|error| format!("could not create language server directory: {error}"))?;
+        match language.id.as_str() {
+            "typescript" | "javascript" => {
+                let node = crate::find_on_path("node").ok_or_else(|| {
+                    "Node.js was not found on PATH. Install Node.js, then reopen this file.".to_string()
+                })?;
+                let mut command = match npm_cli_js(&node) {
+                    Some(cli) => {
+                        let mut command = Command::new(&node);
+                        command.arg(cli);
+                        command
+                    }
+                    None => {
+                        let npm = crate::find_on_path("npm")
+                            .or_else(|| crate::find_on_path("npm.cmd"))
+                            .ok_or_else(|| {
+                                "npm was not found on PATH. Install Node.js, then reopen this file."
+                                    .to_string()
+                            })?;
+                        Command::new(npm)
+                    }
+                };
+                command.args([
+                    "install",
+                    "--prefix",
+                    &dir.to_string_lossy(),
+                    "--no-audit",
+                    "--no-fund",
+                    "typescript-language-server",
+                    "typescript",
+                ]);
+                run_lsp_install(command, "npm")?;
+            }
+            "python" => {
+                let python = crate::find_on_path("python3")
+                    .or_else(|| crate::find_on_path("python"))
+                    .ok_or_else(|| {
+                        "Python 3 was not found on PATH. Install Python, then reopen this file."
+                            .to_string()
+                    })?;
+                let mut command = Command::new(python);
+                command.args([
+                    "-m",
+                    "pip",
+                    "install",
+                    "--target",
+                    &dir.to_string_lossy(),
+                    "--disable-pip-version-check",
+                    "python-lsp-server",
+                ]);
+                run_lsp_install(command, "pip")?;
+            }
+            _ => {
+                return Err(format!(
+                    "Automatic installation is not available for the {} language server yet. Install '{}' manually, then reopen this file.",
+                    language.name, config.command
+                ))
+            }
+        }
+        match managed_server_entry(app, &language) {
+            Some((program, args, env)) => {
+                Ok(info(program.to_string_lossy().into_owned(), args, env, true))
+            }
+            None => Err(format!(
+                "{} language server installed but its entry point was not found under {}.",
+                language.name,
+                dir.display()
+            )),
+        }
+    }
+
+    /// Installs a supported language server into Talos's data directory
+    /// (once) when none is on PATH, so language intelligence works out of
+    /// the box. System installs always win over managed ones.
+    #[tauri::command]
+    pub async fn lsp_ensure_server(
+        app: tauri::AppHandle,
+        language_id: String,
+    ) -> Result<LspServerInfo, String> {
+        tauri::async_runtime::spawn_blocking(move || lsp_ensure_server_sync(&app, &language_id))
+            .await
+            .map_err(|error| format!("language server install task failed: {error}"))?
+    }
+
     #[tauri::command]
     pub fn lsp_send(session: u64, message: serde_json::Value) -> Result<(), String> {
         let mut map = sessions()
@@ -325,6 +553,44 @@ mod desktop {
         }
 
         #[test]
+        fn managed_entry_resolution_covers_ts_python_and_missing() {
+            let unique = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!("talos-managed-lsp-{unique}"));
+            let node = PathBuf::from("/usr/bin/node");
+            let python = PathBuf::from("/usr/bin/python3");
+
+            // Nothing installed yet.
+            assert!(managed_entry_for(&dir, "typescript", Some(&node), None).is_none());
+            assert!(managed_entry_for(&dir, "python", None, Some(&python)).is_none());
+            assert!(managed_entry_for(&dir, "rust", Some(&node), Some(&python)).is_none());
+
+            // TypeScript entry appears after install.
+            let entry = dir
+                .join("node_modules")
+                .join("typescript-language-server")
+                .join("lib")
+                .join("cli.mjs");
+            std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+            std::fs::write(&entry, "").unwrap();
+            let resolved = managed_entry_for(&dir, "javascript", Some(&node), None).expect("ts entry");
+            assert_eq!(resolved.0, node);
+            assert_eq!(resolved.1[0], entry.to_string_lossy());
+            assert_eq!(resolved.1[1], "--stdio");
+
+            // Python entry via package directory + PYTHONPATH env.
+            std::fs::create_dir_all(dir.join("pylsp")).unwrap();
+            let resolved = managed_entry_for(&dir, "python", None, Some(&python)).expect("py entry");
+            assert_eq!(resolved.0, python);
+            assert_eq!(resolved.1, vec!["-m".to_string(), "pylsp".to_string()]);
+            assert!(resolved.2[0].1.starts_with(&dir.to_string_lossy().into_owned()));
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
         fn missing_content_length_is_an_error() {
             let mut reader = Cursor::new(b"X-Test: 1\r\n\r\n{}".to_vec());
             assert!(read_message(&mut reader).is_err());
@@ -350,6 +616,7 @@ mod android {
         pub command: String,
         pub args: Vec<String>,
         pub available: bool,
+        pub env: Vec<(String, String)>,
     }
 
     #[tauri::command]
@@ -364,6 +631,14 @@ mod android {
         _language_id: String,
         _root: Option<String>,
     ) -> Result<u64, String> {
+        Err("Language servers are not available in the Android build.".into())
+    }
+
+    #[tauri::command]
+    pub fn lsp_ensure_server(
+        _app: tauri::AppHandle,
+        _language_id: String,
+    ) -> Result<LspServerInfo, String> {
         Err("Language servers are not available in the Android build.".into())
     }
 

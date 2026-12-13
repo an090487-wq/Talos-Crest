@@ -35,6 +35,7 @@ export interface LspServerInfo {
   command: string;
   args: string[];
   available: boolean;
+  env?: Array<[string, string]>;
 }
 
 export type LspStatusKind =
@@ -158,6 +159,26 @@ const diagnosticsByUri = new Map<string, Diagnostic[]>();
 // mid-session becomes visible within SERVER_CACHE_MS instead of never.
 const SERVER_CACHE_MS = 30_000;
 const serverCache = new Map<string, { info: LspServerInfo | null; checkedAt: number }>();
+// One auto-install attempt per language per session: a failed install
+// (offline, no npm/pip) must not retry on every file activation.
+const installAttempted = new Set<string>();
+
+async function tryInstallServer(server: LspServerInfo, path: string): Promise<boolean> {
+  if (installAttempted.has(server.language_id)) return false;
+  installAttempted.add(server.language_id);
+  setStatus(
+    "starting",
+    `Installing the ${server.language_name} language server (one-time download)…`,
+  );
+  statusListener?.();
+  try {
+    await invoke("lsp_ensure_server", { languageId: server.language_id });
+    serverCache.delete(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 let listenersInstalled: Promise<void> | null = null;
 let statusListener: (() => void) | null = null;
@@ -642,6 +663,9 @@ export async function lspActivate(
     return;
   }
   if (!server.available) {
+    if (await tryInstallServer(server, path)) {
+      return lspActivate(path, text, root);
+    }
     setStatus(
       "not-installed",
       `${server.language_name} language server '${server.command}' is not installed on this machine, ` +

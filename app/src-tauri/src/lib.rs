@@ -7210,7 +7210,8 @@ pub fn run() {
             lsp::lsp_server_for_path,
             lsp::lsp_start,
             lsp::lsp_send,
-            lsp::lsp_stop
+            lsp::lsp_stop,
+            lsp::lsp_ensure_server
         ])
         .on_window_event(|_window, event| {
             if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {

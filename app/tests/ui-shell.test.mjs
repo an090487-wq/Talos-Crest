@@ -11,6 +11,7 @@ const main = readFileSync(resolve(appDir, "src/main.ts"), "utf8");
 const architecture = readFileSync(resolve(appDir, "src/architecture.ts"), "utf8");
 const sourceControl = readFileSync(resolve(appDir, "src/source-control.ts"), "utf8");
 const terminal = readFileSync(resolve(appDir, "src/terminal.ts"), "utf8");
+const lsp = readFileSync(resolve(appDir, "src/lsp.ts"), "utf8");
 const tauriConfig = readFileSync(resolve(appDir, "src-tauri/tauri.conf.json"), "utf8");
 const capabilities = readFileSync(resolve(appDir, "src-tauri/capabilities/default.json"), "utf8");
 const canvas = readFileSync(resolve(appDir, "src/canvas/canvas-ui.ts"), "utf8");
@@ -533,6 +534,13 @@ test("startup restores tabs in parallel and defers non-critical probes", () => {
   assert.match(main, /await Promise\.all\(session\.documents\.map\(\(saved\) => restore\(saved\)\)\)/);
   assert.match(main, /whenIdle\(\(\) => void refreshProjectButtons\(\), 1200\);/);
   assert.match(main, /if \(docText\.length > 1_000_000\) return;/);
+});
+
+test("missing language servers auto-install once, then activation retries", () => {
+  assert.match(lsp, /const installAttempted = new Set<string>\(\);/);
+  assert.match(lsp, /await invoke\("lsp_ensure_server", \{ languageId: server\.language_id \}\);/);
+  assert.match(lsp, /if \(await tryInstallServer\(server, path\)\) \{\s*return lspActivate\(path, text, root\);/);
+  assert.match(lsp, /serverCache\.delete\(path\);/);
 });
 
 test("split editor pane is wired with its own tab picker and resizer", () => {
