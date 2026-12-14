@@ -20,6 +20,7 @@ function loadTs(relativePath) {
     (id) => {
       if (id === "@tauri-apps/api/core") return { invoke: async () => null };
       if (id === "@tauri-apps/api/event") return { listen: async () => () => {} };
+      if (id === "./signature-context") return loadTs("src/signature-context.ts");
       return nodeRequire(id);
     },
     module,

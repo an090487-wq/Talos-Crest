@@ -7294,6 +7294,7 @@ pub fn run() {
             lsp::lsp_stop,
             lsp::lsp_ensure_server,
             dap::dap_start,
+            dap::dap_connect,
             dap::dap_send,
             dap::dap_stop
         ])

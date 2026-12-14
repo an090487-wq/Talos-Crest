@@ -16,8 +16,9 @@ import { StateEffect, StateField, Text } from "@codemirror/state";
 import type { Extension, Range } from "@codemirror/state";
 import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import type { Diagnostic } from "@codemirror/lint";
-import { Decoration, EditorView, WidgetType, hoverTooltip } from "@codemirror/view";
-import type { DecorationSet } from "@codemirror/view";
+import { Decoration, EditorView, WidgetType, hoverTooltip, showTooltip, tooltips } from "@codemirror/view";
+import type { DecorationSet, Tooltip } from "@codemirror/view";
+import { signatureCallContext } from "./signature-context";
 
 export const SEMANTIC_TOKEN_TYPES = [
   "namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
@@ -122,8 +123,10 @@ interface ActiveSession {
     codeActions: boolean;
     semanticTokens: boolean;
     inlayHints: boolean;
+    signatureHelp: boolean;
   };
   semanticLegend?: { tokenTypes: string[]; tokenModifiers: string[] };
+  signatureTriggers?: string[];
 }
 
 type DefinitionHandler = (path: string, position: LspPosition) => void | Promise<void>;
@@ -571,6 +574,7 @@ async function startSession(server: LspServerInfo, root: string | null): Promise
         codeActions: false,
         semanticTokens: false,
         inlayHints: false,
+        signatureHelp: false,
       },
     };
     active = session;
@@ -610,6 +614,7 @@ async function startSession(server: LspServerInfo, root: string | null): Promise
               formats: ["relative"],
             },
             inlayHint: { dynamicRegistration: false },
+            signatureHelp: { dynamicRegistration: false },
             publishDiagnostics: { relatedInformation: false, versionSupport: false },
           },
           window: { workDoneProgress: false },
@@ -633,7 +638,16 @@ async function startSession(server: LspServerInfo, root: string | null): Promise
       codeActions: Boolean(capabilities.codeActionProvider),
       semanticTokens: Boolean(capabilities.semanticTokensProvider),
       inlayHints: Boolean(capabilities.inlayHintProvider),
+      signatureHelp: Boolean(capabilities.signatureHelpProvider),
     };
+    const sigProvider = capabilities.signatureHelpProvider as
+      | { triggerCharacters?: unknown; retriggerCharacters?: unknown }
+      | undefined;
+    const triggers = [
+      ...(Array.isArray(sigProvider?.triggerCharacters) ? sigProvider.triggerCharacters : []),
+      ...(Array.isArray(sigProvider?.retriggerCharacters) ? sigProvider.retriggerCharacters : []),
+    ].filter((t): t is string => typeof t === "string" && t.length === 1);
+    session.signatureTriggers = triggers.length ? triggers : ["(", ","];
     const legend = (capabilities.semanticTokensProvider as {
       legend?: { tokenTypes?: unknown; tokenModifiers?: unknown };
     } | undefined)?.legend;
@@ -671,6 +685,7 @@ function intelligenceSummary(capabilities: ActiveSession["capabilities"]): strin
   if (capabilities.definition) parts.push("go to definition");
   if (capabilities.references) parts.push("references");
   if (capabilities.rename) parts.push("rename");
+  if (capabilities.signatureHelp) parts.push("signature help");
   if (capabilities.formatting) parts.push("formatting");
   if (!parts.length) return "This server did not advertise editor features Talos uses; diagnostics only.";
   return `Server-provided ${parts.join(", ")} are available, plus diagnostics.`;
@@ -1396,6 +1411,179 @@ async function refreshInlayHints(view: EditorView): Promise<void> {
     view.dispatch({ effects: setInlayHintsEffect.of(hints) });
   } catch {
     // Inlay hints are progressive enhancement.
+  }
+}
+
+const setSignatureTooltipEffect = StateEffect.define<Tooltip | null>();
+
+const signatureTooltipField = StateField.define<Tooltip | null>({
+  create: () => null,
+  update(value, tr) {
+    // Replacement is driven by refreshSignatureHelp (which clears when
+    // the cursor leaves the call); clearing here on every keystroke
+    // would just flicker between keypress and the debounced reply.
+    for (const effect of tr.effects) {
+      if (effect.is(setSignatureTooltipEffect)) return effect.value;
+    }
+    return value;
+  },
+  provide: (field) => showTooltip.from(field),
+});
+
+export const signatureHelpExtension: Extension = [tooltips(), signatureTooltipField];
+
+interface SignatureParameter {
+  label?: string | [number, number];
+  documentation?: unknown;
+}
+
+interface SignatureInfo {
+  label: string;
+  parameters?: SignatureParameter[];
+  documentation?: unknown;
+}
+
+function signatureDocText(doc: Text, endPos: number): { insideCall: boolean; openPos: number } {
+  const start = Math.max(0, endPos - 2000);
+  const windowText = doc.sliceString(start, endPos);
+  const context = signatureCallContext(windowText, windowText.length);
+  return { insideCall: context.insideCall, openPos: start + context.openPos };
+}
+
+function renderSignatureDom(
+  signature: SignatureInfo,
+  activeParameter: number,
+  signatureIndex: number,
+  signatureCount: number,
+): HTMLElement {
+  const dom = document.createElement("div");
+  dom.className = "talos-signature-tooltip";
+  const header = document.createElement("div");
+  header.className = "talos-sig-header";
+  if (signatureCount > 1) {
+    const count = document.createElement("span");
+    count.className = "talos-sig-count";
+    count.textContent = `${signatureIndex + 1}/${signatureCount}`;
+    header.appendChild(count);
+  }
+  const labelEl = document.createElement("span");
+  labelEl.className = "talos-sig-label";
+  const params = signature.parameters ?? [];
+  const spans: Array<[number, number]> = [];
+  let searchFrom = 0;
+  params.forEach((param, index) => {
+    if (Array.isArray(param.label)) {
+      spans[index] = param.label;
+    } else if (typeof param.label === "string" && param.label) {
+      const at = signature.label.indexOf(param.label, searchFrom);
+      if (at >= 0) {
+        spans[index] = [at, at + param.label.length];
+        searchFrom = at + param.label.length;
+      }
+    }
+  });
+  let cursor = 0;
+  params.forEach((_param, index) => {
+    const span = spans[index];
+    if (!span) return;
+    const [from, to] = span;
+    if (!(from >= cursor && to > from && to <= signature.label.length)) return;
+    if (from > cursor) labelEl.appendChild(document.createTextNode(signature.label.slice(cursor, from)));
+    const highlighted = document.createElement("span");
+    highlighted.className = index === activeParameter ? "talos-sig-active" : "talos-sig-param";
+    highlighted.textContent = signature.label.slice(from, to);
+    labelEl.appendChild(highlighted);
+    cursor = to;
+  });
+  labelEl.appendChild(document.createTextNode(signature.label.slice(cursor)));
+  header.appendChild(labelEl);
+  dom.appendChild(header);
+
+  const activeParam = params[activeParameter];
+  const docParts: string[] = [];
+  const pushDoc = (value: unknown) => {
+    if (typeof value === "string" && value.trim()) docParts.push(value.trim());
+    else if (value && typeof value === "object") {
+      const text = (value as { value?: unknown }).value;
+      if (typeof text === "string" && text.trim()) docParts.push(text.trim());
+    }
+  };
+  pushDoc(activeParam?.documentation);
+  if (docParts[0] !== (typeof signature.documentation === "string" ? signature.documentation.trim() : "")) {
+    pushDoc(signature.documentation);
+  }
+  if (docParts.length) {
+    const docEl = document.createElement("div");
+    docEl.className = "talos-sig-doc";
+    docEl.textContent = docParts.join("\n\n").slice(0, 600);
+    dom.appendChild(docEl);
+  }
+  return dom;
+}
+
+let signatureTimer = 0;
+let lastSignatureKey = "";
+
+export function scheduleSignatureHelp(view: EditorView): void {
+  window.clearTimeout(signatureTimer);
+  signatureTimer = window.setTimeout(() => void refreshSignatureHelp(view), 180);
+}
+
+async function refreshSignatureHelp(view: EditorView): Promise<void> {
+  const session = active;
+  const doc = view.state.doc;
+  const head = view.state.selection.main.head;
+  const clear = () => {
+    lastSignatureKey = "";
+    try {
+      view.dispatch({ effects: setSignatureTooltipEffect.of(null) });
+    } catch {
+      // View may already be destroyed (tab closed mid-request).
+    }
+  };
+  if (!session?.initialized || !session.doc || !session.capabilities.signatureHelp) {
+    clear();
+    return;
+  }
+  const { insideCall, openPos } = signatureDocText(doc, head);
+  if (!insideCall) {
+    clear();
+    return;
+  }
+  const key = `${session.doc.uri}:${session.doc.version}:${head}`;
+  if (key === lastSignatureKey) return;
+  lastSignatureKey = key;
+  try {
+    const result = (await request(session, "textDocument/signatureHelp", {
+      textDocument: { uri: session.doc.uri },
+      position: offsetToLspPosition(doc, head),
+      context: { triggerKind: 1, isRetrigger: true },
+    }, 8000)) as {
+      signatures?: SignatureInfo[];
+      activeSignature?: number;
+      activeParameter?: number;
+    } | null;
+    if (active !== session || !result?.signatures?.length) {
+      clear();
+      return;
+    }
+    const activeSignature = Math.max(0, Math.min(result.signatures.length - 1, result.activeSignature ?? 0));
+    const signature = result.signatures[activeSignature];
+    const activeParameter = Math.max(0, result.activeParameter ?? 0);
+    const tooltip: Tooltip = {
+      pos: openPos,
+      above: false,
+      create: () => ({
+        dom: renderSignatureDom(signature, activeParameter, activeSignature, result.signatures!.length),
+      }),
+    };
+    try {
+      view.dispatch({ effects: setSignatureTooltipEffect.of(tooltip) });
+    } catch {
+      lastSignatureKey = "";
+    }
+  } catch {
+    clear();
   }
 }
 

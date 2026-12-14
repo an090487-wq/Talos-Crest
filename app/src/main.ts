@@ -118,6 +118,8 @@ import {
   normalizeWorkspaceEdit,
   scheduleInlayHints,
   scheduleSemanticTokens,
+  scheduleSignatureHelp,
+  signatureHelpExtension,
   semanticTokensExtension,
   inlayHintsExtension,
   lspStatusText,
@@ -716,7 +718,7 @@ const SHORTCUTS: Shortcut[] = [
   { id: "canvas.clear-crop", label: "Canvas: clear crop selection or close Canvas", keys: "Escape", group: "Canvas" },
 
   { id: "run.file", label: "Run file", keys: "F5", group: "Run", run: () => void guard(runFile) },
-  { id: "debug.start", label: "Start debugging (Python)", keys: "Mod+Shift+D", group: "Run", run: () => void guard(startPythonDebug) },
+  { id: "debug.start", label: "Start Debugging", keys: "Mod+Shift+D", group: "Run", run: () => void guard(startPythonDebug) },
   { id: "debug.breakpoint", label: "Toggle breakpoint", keys: "F9", group: "Run", scope: "editor", run: () => {
     const line = view.state.doc.lineAt(view.state.selection.main.head).number;
     toggleBreakpointAt(view, line);
@@ -817,11 +819,11 @@ paletteCommands.push(
     run: () => void guard(showCodeActions),
   },
   {
-    id: "debug.start-python",
-    label: "Start Debugging (Python)",
+    id: "debug.start-file",
+    label: "Start Debugging",
     category: "Run",
     keys: "",
-    description: "Launch the current Python file under the debugger (breakpoints on the gutter, F9)",
+    description: "Launch the current Python or JavaScript/TypeScript file under the debugger (breakpoints on the gutter, F9)",
     run: () => void guard(startPythonDebug),
   },
   {
@@ -4867,6 +4869,7 @@ function updateDebugToolbar(state: "none" | "running" | "stopped"): void {
   const bar = $("debug-toolbar");
   bar.classList.toggle("hidden", state === "none");
   $("debug-state-label").textContent = state === "running" ? "Running" : state === "stopped" ? "Stopped" : "";
+  $("debug-status").textContent = state === "running" ? "Running…" : state === "stopped" ? "Stopped at breakpoint" : "No session yet";
   const stopped = state === "stopped";
   for (const id of ["dbg-continue", "dbg-step-over", "dbg-step-in", "dbg-step-out"]) {
     ($(id) as HTMLButtonElement).disabled = !stopped;
@@ -4911,8 +4914,14 @@ async function validateExtensionManifest(): Promise<void> {
 }
 
 async function startPythonDebug(): Promise<void> {
-  if (!currentPath || !/\.py$/i.test(currentPath)) {
-    say("Debugging needs a saved Python file — open a .py file first.");
+  if (!currentPath) {
+    say("Debugging needs a saved file — open a Python or JavaScript/TypeScript file first.");
+    return;
+  }
+  const isPython = /\.py$/i.test(currentPath);
+  const isNodeScript = /\.(?:mjs|cjs|js|ts|tsx)$/i.test(currentPath);
+  if (!isPython && !isNodeScript) {
+    say("The debugger supports Python and JavaScript/TypeScript files — open one of those first.");
     return;
   }
   const mod = await ensureDebugModule();
@@ -4920,8 +4929,7 @@ async function startPythonDebug(): Promise<void> {
   showPanel(true);
   showTab("debug");
   const argsText = ($("run-args") as HTMLInputElement).value.trim();
-  await mod.startPythonDebug(
-    {
+  const debugHost: Parameters<DebugModule["startPythonDebug"]>[0] = {
       appendOutput: (text, tone) => appendDebug(text, tone ?? ""),
       showLocation: async (path, line, column) => {
         if (!path) {
@@ -4946,13 +4954,26 @@ async function startPythonDebug(): Promise<void> {
         if (path === currentPath) refreshBreakpointDecorations(view);
       },
       status: (text) => say(text),
-    },
-    {
+  };
+  const debugArgs = argsText ? argsText.split(/\s+/).filter(Boolean) : [];
+  const debugCwd = getWindowValue("talos.workspace-root");
+  if (isPython) {
+    await mod.startPythonDebug(debugHost, {
       program: currentPath,
-      args: argsText ? argsText.split(/\s+/).filter(Boolean) : [],
-      cwd: getWindowValue("talos.workspace-root"),
-    },
-  );
+      args: debugArgs,
+      cwd: debugCwd,
+    });
+  } else {
+    // TypeScript sources need Node's type stripping (Node >= 22.6);
+    // plain JavaScript needs no runtime flags.
+    const isTypeScript = /\.tsx?$/i.test(currentPath ?? "");
+    await mod.startNodeDebug(debugHost, {
+      program: currentPath,
+      args: debugArgs,
+      cwd: debugCwd,
+      runtimeArgs: isTypeScript ? ["--experimental-strip-types"] : [],
+    });
+  }
 }
 
 function createEditorState(doc: string, previous?: EditorState): EditorState {
@@ -4979,6 +5000,7 @@ function createEditorState(doc: string, previous?: EditorState): EditorState {
       breakpointClickHandler,
       semanticTokensExtension,
       inlayHintsExtension,
+      signatureHelpExtension,
       basicLinter(onDiagnostics, extraDiagnostics),
       lspHoverExtension(),
       langCompartment.of(previous ? langCompartment.get(previous) ?? [] : []),
@@ -4999,6 +5021,7 @@ function createEditorState(doc: string, previous?: EditorState): EditorState {
           scheduleLspSync();
           scheduleSemanticTokens(view);
           scheduleInlayHints(view);
+          scheduleSignatureHelp(view);
           syncWelcomeOverlay();
           sessionDocVersion++;
           scheduleChangeVerification();
@@ -5013,6 +5036,9 @@ function createEditorState(doc: string, previous?: EditorState): EditorState {
         if (u.docChanged || u.selectionSet) {
           scheduleEditorSessionSave();
           scheduleEditorChrome();
+          // Keeps the signature tooltip in sync as the cursor enters or
+          // leaves a call; the debounced gate dedupes by position.
+          if (u.selectionSet && !u.docChanged) scheduleSignatureHelp(view);
         }
         if (u.viewportChanged) {
           scheduleMinimapDraw();
