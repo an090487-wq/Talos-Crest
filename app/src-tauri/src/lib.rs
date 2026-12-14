@@ -1719,6 +1719,43 @@ async fn list_project_directory(
     .map_err(|error| format!("directory listing task failed: {error}"))?
 }
 
+/// Validates user-supplied launch-environment variables (launch
+/// configurations): shell-safe keys only, bounded count/sizes, no
+/// embedded NUL/newlines. Applied via `Command.envs`, never a shell.
+fn validate_launch_env(env: &HashMap<String, String>) -> Result<(), String> {
+    if env.len() > 64 {
+        return Err("launch environment has too many variables (max 64)".into());
+    }
+    for (key, value) in env {
+        let key_ok = !key.is_empty()
+            && key.len() <= 128
+            && key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !key.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(true);
+        if !key_ok {
+            return Err(format!("invalid launch environment variable name '{key}'"));
+        }
+        if value.len() > 4096 || value.contains('\0') || value.contains('\n') || value.contains('\r') {
+            return Err(format!("invalid value for launch environment variable '{key}'"));
+        }
+    }
+    Ok(())
+}
+
+/// Canonicalizes a launch working-directory override supplied by the
+/// frontend (already resolved to an absolute path against the
+/// workspace root for relative configuration values).
+fn resolve_launch_cwd(dir: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(dir)
+        .canonicalize()
+        .map_err(|error| format!("could not open launch working directory '{dir}': {error}"))?;
+    if !path.is_dir() {
+        return Err(format!("launch working directory '{dir}' is not a directory"));
+    }
+    Ok(path)
+}
+
 fn canonical_project_root(root: &str) -> Result<PathBuf, String> {
     let root = PathBuf::from(root)
         .canonicalize()
@@ -2500,6 +2537,8 @@ async fn run_project_command(
     root: String,
     program: String,
     args: Vec<String>,
+    env: Option<HashMap<String, String>>,
+    cwd: Option<String>,
 ) -> Result<ProjectCommandResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         const ALLOWED_PROGRAMS: &[&str] = &[
@@ -2515,7 +2554,15 @@ async fn run_project_command(
         let root_path = canonical_project_root(&root)?;
         let resolved = resolve_project_program(&root_path, &program)?;
         let mut command = Command::new(resolved);
-        command.args(&args).current_dir(&root_path);
+        let work_dir = match cwd.as_deref().filter(|dir| !dir.trim().is_empty()) {
+            Some(dir) => resolve_launch_cwd(dir)?,
+            None => root_path,
+        };
+        command.args(&args).current_dir(&work_dir);
+        if let Some(env) = &env {
+            validate_launch_env(env)?;
+            command.envs(env.iter().map(|(key, value)| (key.as_str(), value.as_str())));
+        }
         let out = run_captured_bounded(command, std::time::Duration::from_secs(300))
             .map_err(|error| format!("could not start {program}: {error}"))?;
         Ok(ProjectCommandResult {
@@ -5065,6 +5112,8 @@ fn spawn_interactive_run(
     path: &Path,
     cleanup_dir: Option<PathBuf>,
     args: &str,
+    env: &HashMap<String, String>,
+    cwd: Option<&str>,
 ) -> Result<(), String> {
     // SQL: execute on the bundled in-memory engine instead of spawning a
     // system sqlite3 (same execution as run_language, streamed as events).
@@ -5120,6 +5169,11 @@ fn spawn_interactive_run(
         return Ok(());
     }
     let mut command = run_process_command(lang, path, args)?;
+    validate_launch_env(env)?;
+    command.envs(env.iter().map(|(key, value)| (key.as_str(), value.as_str())));
+    if let Some(dir) = cwd.filter(|dir| !dir.trim().is_empty()) {
+        command.current_dir(resolve_launch_cwd(dir)?);
+    }
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -5480,6 +5534,8 @@ fn run_file_interactive(
     id: String,
     path: String,
     args: Option<String>,
+    env: Option<HashMap<String, String>>,
+    cwd: Option<String>,
 ) -> Result<(), String> {
     if !valid_run_id(&id) {
         return Err("invalid run identifier".into());
@@ -5487,7 +5543,16 @@ fn run_file_interactive(
     let resources = app.path().resource_dir().ok();
     let p = Path::new(&path);
     let lang = resolve_language_for_path(resources.as_deref(), p)?;
-    spawn_interactive_run(&app, id, &lang, p, None, args.as_deref().unwrap_or(""))
+    spawn_interactive_run(
+        &app,
+        id,
+        &lang,
+        p,
+        None,
+        args.as_deref().unwrap_or(""),
+        &env.unwrap_or_default(),
+        cwd.as_deref(),
+    )
 }
 
 /// Run unsaved editor contents with a live stdin channel.
@@ -5499,6 +5564,8 @@ fn run_source_interactive(
     language_id: Option<String>,
     file_name: Option<String>,
     args: Option<String>,
+    env: Option<HashMap<String, String>>,
+    cwd: Option<String>,
 ) -> Result<(), String> {
     if !valid_run_id(&id) {
         return Err("invalid run identifier".into());
@@ -5517,6 +5584,8 @@ fn run_source_interactive(
         &path,
         Some(dir.clone()),
         args.as_deref().unwrap_or(""),
+        &env.unwrap_or_default(),
+        cwd.as_deref(),
     ) {
         let _ = fs::remove_dir_all(&dir);
         return Err(error);
@@ -5573,6 +5642,20 @@ fn run_stop(id: String) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn launch_env_validation_rejects_bad_keys_and_values() {
+        let good: HashMap<String, String> = [("PORT".into(), "8080".into())].into_iter().collect();
+        assert!(validate_launch_env(&good).is_ok());
+        for bad in [
+            HashMap::from([("1BAD".to_string(), "x".to_string())]),
+            HashMap::from([("BAD-KEY".to_string(), "x".to_string())]),
+            HashMap::from([("OK".to_string(), "line1\nline2".to_string())]),
+            HashMap::from([("OK".to_string(), "nul\0byte".to_string())]),
+        ] {
+            assert!(validate_launch_env(&bad).is_err(), "expected rejection: {bad:?}");
+        }
+    }
 
     #[test]
     fn checked_file_writes_detect_stale_revisions() {

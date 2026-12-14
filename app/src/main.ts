@@ -70,6 +70,14 @@ import {
   type DiscoveredFile,
   type DiscoveredTest,
 } from "./test-discovery";
+import {
+  formatLaunchEnv,
+  parseLaunchEnv,
+  resolveLaunchCwd,
+  sanitizeLaunchConfigs,
+  validateLaunchConfigName,
+  type LaunchConfig,
+} from "./launch-configs";
 import { builtinCompletionsFor, wordCompletionOptions } from "./builtin-completions";
 import {
   bracketMatching,
@@ -825,6 +833,34 @@ paletteCommands.push(
     keys: "",
     description: "Launch the current Python or JavaScript/TypeScript file under the debugger (breakpoints on the gutter, F9)",
     run: () => void guard(startPythonDebug),
+  },
+  {
+    id: "launch.new",
+    label: "Launch Configuration: New…",
+    category: "Run",
+    keys: "",
+    description: "Save named Run/Debug settings (args, env vars, working directory)",
+    run: () => openLaunchConfigDialog(null),
+  },
+  {
+    id: "launch.edit",
+    label: "Launch Configuration: Edit Active…",
+    category: "Run",
+    keys: "",
+    description: "Edit the currently selected launch configuration",
+    run: () => {
+      const active = activeLaunchConfig();
+      if (active) openLaunchConfigDialog(active);
+      else say("No launch configuration is active — pick one in the header selector first.");
+    },
+  },
+  {
+    id: "launch.delete",
+    label: "Launch Configuration: Delete Active",
+    category: "Run",
+    keys: "",
+    description: "Delete the currently selected launch configuration",
+    run: () => deleteActiveLaunchConfig(),
   },
   {
     id: "ext.validate",
@@ -1921,12 +1957,136 @@ function setTestStatus(text: string): void {
   $("test-status").textContent = text;
 }
 
+// ---------- Launch configurations ----------
+// Named saved Run/Debug settings (args, env, working directory). The
+// header selector applies one: its args fill the Args field, and its
+// env/cwd flow into single-file runs, project commands, test runs and
+// debugger launches. Editing Args manually detaches the configuration.
+let launchConfigs: LaunchConfig[] = [];
+let activeLaunchConfigId: string | null = null;
+let launchConfigEditingId: string | null = null;
+
+function persistLaunchConfigs(): void {
+  setWindowValue("talos.launch-configs", JSON.stringify(launchConfigs));
+  setWindowValue("talos.launch-config-active", activeLaunchConfigId ?? "");
+}
+
+function activeLaunchConfig(): LaunchConfig | null {
+  return launchConfigs.find((config) => config.id === activeLaunchConfigId) ?? null;
+}
+
+function launchEnv(): Record<string, string> | null {
+  const env = activeLaunchConfig()?.env;
+  return env && Object.keys(env).length ? env : null;
+}
+
+function launchCwd(workspaceRoot?: string | null): string | null {
+  return resolveLaunchCwd(
+    workspaceRoot ?? getWindowValue("talos.workspace-root"),
+    activeLaunchConfig()?.cwd ?? "",
+  );
+}
+
+function refreshLaunchConfigSelect(): void {
+  const select = $("launch-config") as HTMLSelectElement | null;
+  if (!select) return;
+  select.replaceChildren();
+  const fallback = new Option("Default", "");
+  select.appendChild(fallback);
+  for (const config of launchConfigs) {
+    select.appendChild(new Option(config.name.length > 28 ? `${config.name.slice(0, 27)}…` : config.name, config.id));
+  }
+  select.appendChild(new Option("+ New configuration…", "__new__"));
+  select.value = activeLaunchConfigId && launchConfigs.some((c) => c.id === activeLaunchConfigId)
+    ? activeLaunchConfigId
+    : "";
+}
+
+function applyLaunchConfig(config: LaunchConfig | null, announce = true): void {
+  activeLaunchConfigId = config?.id ?? null;
+  persistLaunchConfigs();
+  refreshLaunchConfigSelect();
+  if (config) {
+    const input = $("run-args") as HTMLInputElement;
+    input.value = config.args;
+    setWindowValue("talos.run-args", config.args);
+    if (announce) {
+      const bits = [
+        config.args ? `args “${config.args}”` : "no extra args",
+        Object.keys(config.env).length ? `${Object.keys(config.env).length} env var(s)` : "no env vars",
+        config.cwd ? `cwd ${config.cwd}` : "workspace cwd",
+      ];
+      say(`Launch configuration "${config.name}" active (${bits.join(", ")}).`);
+    }
+  } else if (announce) {
+    say("Default launch settings (Args field applies).");
+  }
+}
+
+function openLaunchConfigDialog(config: LaunchConfig | null): void {
+  const dialog = $("launch-config-dialog") as HTMLDialogElement;
+  launchConfigEditingId = config?.id ?? null;
+  ($("lc-name") as HTMLInputElement).value = config?.name ?? "";
+  ($("lc-args") as HTMLInputElement).value = config?.args ?? "";
+  ($("lc-env") as HTMLTextAreaElement).value = config ? formatLaunchEnv(config.env) : "";
+  ($("lc-cwd") as HTMLInputElement).value = config?.cwd ?? "";
+  ($("lc-delete") as HTMLButtonElement).disabled = !config;
+  $("launch-config-dialog-title").textContent = config ? `Edit “${config.name}”` : "New launch configuration";
+  if (!dialog.open) dialog.showModal();
+  ($("lc-name") as HTMLInputElement).focus();
+}
+
+function saveLaunchConfigFromDialog(): void {
+  const name = ($("lc-name") as HTMLInputElement).value;
+  const nameError = validateLaunchConfigName(name, launchConfigs, launchConfigEditingId ?? undefined);
+  if (nameError) {
+    say(nameError);
+    return;
+  }
+  const { env, invalid } = parseLaunchEnv(($("lc-env") as HTMLTextAreaElement).value);
+  if (invalid.length) {
+    say(`Invalid environment line(s): ${invalid.join("; ")} (expected KEY=VALUE).`);
+    return;
+  }
+  const args = ($("lc-args") as HTMLInputElement).value.trim();
+  if (args.length > 4096 || args.includes("\0")) {
+    say("Launch arguments are too long or contain invalid characters.");
+    return;
+  }
+  const cwd = ($("lc-cwd") as HTMLInputElement).value.trim();
+  const saved: LaunchConfig = {
+    id: launchConfigEditingId ?? `lc-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    name: name.trim(),
+    args,
+    env,
+    cwd,
+  };
+  if (launchConfigEditingId) {
+    launchConfigs = launchConfigs.map((config) => (config.id === saved.id ? saved : config));
+  } else {
+    launchConfigs = [...launchConfigs, saved];
+  }
+  ($("launch-config-dialog") as HTMLDialogElement).close();
+  applyLaunchConfig(saved);
+}
+
+function deleteActiveLaunchConfig(): void {
+  const config = activeLaunchConfig();
+  if (!config) {
+    say("No launch configuration is active.");
+    return;
+  }
+  launchConfigs = launchConfigs.filter((entry) => entry.id !== config.id);
+  applyLaunchConfig(null, false);
+  say(`Launch configuration "${config.name}" deleted.`);
+}
+
 async function runProjectCapture(
   program: string,
   args: string[],
   root: string,
 ): Promise<{ stdout: string; stderr: string; code: number }> {
-  return invoke("run_project_command", { root, program, args });
+  return invoke("run_project_command", { root, program, args, env: launchEnv(), cwd: launchCwd(root) });
 }
 
 async function discoverTests(): Promise<void> {
@@ -3940,7 +4100,7 @@ async function runFile() {
     if (currentPath) {
       if (dirty) await saveFile();
       appendOut("Running " + currentPath + (args ? ` ${args}` : "") + " ...\n", "dim");
-      await invoke("run_file_interactive", { id: activeRunId, path: currentPath, args });
+      await invoke("run_file_interactive", { id: activeRunId, path: currentPath, args, env: launchEnv(), cwd: launchCwd() });
     } else {
       appendOut("Running the current editor contents" + (args ? ` ${args}` : "") + "...\n", "dim");
       await invoke("run_source_interactive", {
@@ -3949,6 +4109,8 @@ async function runFile() {
         languageId: language,
         fileName: suggestedName ?? null,
         args,
+        env: launchEnv(),
+        cwd: launchCwd(),
       });
     }
     ($("run-input") as HTMLInputElement).focus();
@@ -4956,12 +5118,14 @@ async function startPythonDebug(): Promise<void> {
       status: (text) => say(text),
   };
   const debugArgs = argsText ? argsText.split(/\s+/).filter(Boolean) : [];
-  const debugCwd = getWindowValue("talos.workspace-root");
+  const debugCwd = launchCwd() ?? getWindowValue("talos.workspace-root");
+  const debugEnv = launchEnv() ?? undefined;
   if (isPython) {
     await mod.startPythonDebug(debugHost, {
       program: currentPath,
       args: debugArgs,
       cwd: debugCwd,
+      env: debugEnv,
     });
   } else {
     // TypeScript sources need Node's type stripping (Node >= 22.6);
@@ -4971,6 +5135,7 @@ async function startPythonDebug(): Promise<void> {
       program: currentPath,
       args: debugArgs,
       cwd: debugCwd,
+      env: debugEnv,
       runtimeArgs: isTypeScript ? ["--experimental-strip-types"] : [],
     });
   }
@@ -5444,7 +5609,7 @@ async function runProjectCommand(kind: "build" | "test") {
   try {
     const result = await invoke<{ program: string; stdout: string; stderr: string; code: number }>(
       "run_project_command",
-      { root, program, args },
+      { root, program, args, env: launchEnv(), cwd: launchCwd(root) },
     );
     finishBuild({ stdout: result.stdout, stderr: result.stderr, code: result.code, language: result.program });
   } catch (error) {
@@ -5741,7 +5906,58 @@ restoreSelect("run-language", "talos.run-language");
 const runArgsInput = $("run-args") as HTMLInputElement;
 const savedRunArgs = getWindowValue("talos.run-args");
 if (savedRunArgs && savedRunArgs.length <= 4096) runArgsInput.value = savedRunArgs;
-runArgsInput.addEventListener("change", () => setWindowValue("talos.run-args", runArgsInput.value));
+try {
+  launchConfigs = sanitizeLaunchConfigs(JSON.parse(getWindowValue("talos.launch-configs") || "[]"));
+} catch {
+  launchConfigs = [];
+}
+{
+  const savedActive = getWindowValue("talos.launch-config-active");
+  const restored = savedActive
+    ? launchConfigs.find((config) => config.id === savedActive) ?? null
+    : null;
+  if (restored) {
+    activeLaunchConfigId = restored.id;
+    runArgsInput.value = restored.args;
+  }
+}
+refreshLaunchConfigSelect();
+const launchConfigSelect = $("launch-config") as HTMLSelectElement;
+launchConfigSelect.addEventListener("change", () => {
+  const value = launchConfigSelect.value;
+  if (value === "__new__") {
+    openLaunchConfigDialog(null);
+    // Keep the previous selection visible until the dialog saves/cancels.
+    refreshLaunchConfigSelect();
+    return;
+  }
+  const config = launchConfigs.find((entry) => entry.id === value) ?? null;
+  applyLaunchConfig(config);
+});
+$("lc-save").addEventListener("click", saveLaunchConfigFromDialog);
+$("lc-cancel").addEventListener("click", () => ($("launch-config-dialog") as HTMLDialogElement).close());
+$("lc-delete").addEventListener("click", () => {
+  const editing = launchConfigs.find((entry) => entry.id === launchConfigEditingId) ?? null;
+  ($("launch-config-dialog") as HTMLDialogElement).close();
+  if (editing?.id === activeLaunchConfigId) deleteActiveLaunchConfig();
+  else if (editing) {
+    launchConfigs = launchConfigs.filter((entry) => entry.id !== editing.id);
+    persistLaunchConfigs();
+    refreshLaunchConfigSelect();
+    say(`Launch configuration "${editing.name}" deleted.`);
+  }
+});
+runArgsInput.addEventListener("change", () => {
+  setWindowValue("talos.run-args", runArgsInput.value);
+  const active = activeLaunchConfig();
+  if (active && runArgsInput.value !== active.args) {
+    // Manual Args edit wins: env/cwd of the configuration no longer apply.
+    activeLaunchConfigId = null;
+    persistLaunchConfigs();
+    refreshLaunchConfigSelect();
+    say("Launch configuration detached (Args edited manually).");
+  }
+});
 runArgsInput.addEventListener("keydown", (event) => {
   if (event.key === "Enter") {
     event.preventDefault();

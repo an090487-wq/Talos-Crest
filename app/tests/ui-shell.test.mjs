@@ -244,8 +244,8 @@ test("run arguments are accepted and passed to desktop programs", () => {
   assert.match(html, /id="run-args"[^>]*class="run-args-input"/);
   assert.match(css, /\.run-args-input \{/);
   assert.match(main, /function runArguments/);
-  assert.match(main, /run_file_interactive", \{ id: activeRunId, path: currentPath, args \}/);
-  assert.match(main, /fileName: suggestedName \?\? null,\s*args,/);
+  assert.match(main, /run_file_interactive", \{ id: activeRunId, path: currentPath, args, env: launchEnv\(\), cwd: launchCwd\(\) \}/);
+  assert.match(main, /fileName: suggestedName \?\? null,\s*args,\s*env: launchEnv\(\),\s*cwd: launchCwd\(\),/);
   assert.match(main, /talos\.run-args/);
   assert.match(rust, /fn append_run_arguments/);
   assert.match(rust, /fn split_run_arguments/);

@@ -1027,6 +1027,8 @@
                 <option value="nushell">Nushell</option>
               </optgroup>
             </select>
+            <label class="sr-only" for="launch-config">Launch configuration</label>
+            <select id="launch-config" class="launch-config-select" title="Launch configuration: saved args, env vars and working directory for Run and Debug" aria-label="Launch configuration"></select>
             <label class="sr-only" for="run-args">Run arguments</label>
             <input id="run-args" class="run-args-input" type="text" spellcheck="false" autocomplete="off" aria-label="Run arguments" title="Arguments passed to the program, e.g. build" placeholder="Args" />
           </div>
@@ -2243,6 +2245,25 @@
         <label><input id="set-minimap" type="checkbox"> Show minimap</label>
         <label><input id="set-restore-session" type="checkbox"> Restore editor session on startup</label>
         <p class="settings-note">Theme, code font, and interface size live in the ⋯ menu (cycle items). Shortcuts are listed in the Keyboard Shortcuts dialog.</p>
+      </div>
+    </dialog>
+    <dialog id="launch-config-dialog" class="workspace-dialog" aria-label="Launch configuration">
+      <header>
+        <strong id="launch-config-dialog-title">New launch configuration</strong>
+        <span class="spacer"></span>
+        <button id="lc-cancel" class="mini" aria-label="Close launch configuration dialog" title="Close">&times;</button>
+      </header>
+      <div class="settings-list">
+        <label>Name <input id="lc-name" type="text" placeholder="e.g. Dev server" maxlength="80" /></label>
+        <label>Arguments <input id="lc-args" type="text" placeholder="e.g. --port 8080" /></label>
+        <label>Environment (one KEY=VALUE per line) <textarea id="lc-env" rows="4" spellcheck="false" placeholder="PORT=8080"></textarea></label>
+        <label>Working directory (blank = workspace; relative joins the workspace) <input id="lc-cwd" type="text" placeholder="e.g. services/api" /></label>
+        <p class="settings-note">Applied on Run, project/test commands, and debugging. Editing the Args field manually detaches the configuration.</p>
+        <div class="workspace-dialog-actions">
+          <button id="lc-delete" class="danger" type="button">Delete</button>
+          <span class="spacer"></span>
+          <button id="lc-save" class="accent" type="button">Save &amp; activate</button>
+        </div>
       </div>
     </dialog>
     <div id="market" class="hidden">

@@ -431,6 +431,8 @@ export interface StartDebugOptions {
   program: string;
   args?: string[];
   cwd?: string | null;
+  /** Extra environment variables for the debuggee (launch config). */
+  env?: Record<string, string>;
 }
 
 export interface StartNodeDebugOptions extends StartDebugOptions {
@@ -498,6 +500,7 @@ export async function startPythonDebug(
       stopOnEntry: false,
       console: "internalConsole",
       justMyCode: true,
+      ...(options.env && Object.keys(options.env).length ? { env: options.env } : {}),
     },
     "Preparing the Python debugger (one-time setup if needed)…",
   );
@@ -528,6 +531,7 @@ export async function startNodeDebug(
       console: "internalConsole",
       skipFiles: ["<node_internals>/**"],
       ...(options.runtimeArgs?.length ? { runtimeArgs: options.runtimeArgs } : {}),
+      ...(options.env && Object.keys(options.env).length ? { env: options.env } : {}),
     },
     "Preparing the Node.js debugger (one-time adapter download if needed)…",
   );
