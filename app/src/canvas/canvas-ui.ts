@@ -320,6 +320,10 @@ function resetPages(name: string): void {
 }
 
 function loadPage(index: number, stash = true): void {
+  if (transformBusy) {
+    status("Wait for the current image operation to finish before switching pages.");
+    return;
+  }
   if (index < 0 || index >= pages.length) return;
   if (stash) stashCurrentPage();
   activePage = index;
@@ -366,6 +370,10 @@ function cloneLayerForPage(layer: Layer): Layer {
 }
 
 function addPage(duplicate: boolean): void {
+  if (transformBusy) {
+    status("Wait for the current image operation to finish before adding a page.");
+    return;
+  }
   if (!width || !height) {
     status("Open or create a document first.");
     return;
@@ -388,6 +396,10 @@ function addPage(duplicate: boolean): void {
 }
 
 function deleteCurrentPage(): void {
+  if (transformBusy) {
+    status("Wait for the current image operation to finish before deleting a page.");
+    return;
+  }
   if (pages.length <= 1) {
     status("A document needs at least one page.");
     return;
@@ -643,8 +655,12 @@ function duplicateActiveLayer(): void {
     vector: cloneVector(source.vector),
   };
   if (copy.vector) {
-    copy.vector.x += 16;
-    copy.vector.y += 16;
+    const bounds = vectorBounds(copy.vector);
+    const fullBleed = bounds.width >= width * 0.98 && bounds.height >= height * 0.98;
+    if (!fullBleed) {
+      copy.vector.x += 16;
+      copy.vector.y += 16;
+    }
     renderVectorLayer(copy);
   }
   layers.splice(activeIndex + 1, 0, copy);
@@ -1397,6 +1413,9 @@ function hideTextInput(): void {
 }
 
 function clearTransientState(): void {
+  vectorDrag = null;
+  activeSnapGuides = [];
+  objectSelectionDrawn = false;
   hideTextInput();
   clearAdjustmentPreview();
   selection = null;
@@ -1659,7 +1678,11 @@ function vectorBounds(vector: VectorObject): Rect {
     const rotated = rotatedBounds(vector.width, vector.height, vector.angle);
     const cx = vector.x + vector.width / 2;
     const cy = vector.y + vector.height / 2;
-    return { x: cx - rotated.width / 2, y: cy - rotated.height / 2, width: rotated.width, height: rotated.height };
+    const pad = (vector.strokeWidth || 0) / 2;
+    return {
+      x: cx - rotated.width / 2 - pad, y: cy - rotated.height / 2 - pad,
+      width: rotated.width + pad * 2, height: rotated.height + pad * 2,
+    };
   }
   const ctx = measureCtx();
   ctx?.save();
@@ -1765,9 +1788,22 @@ function objectHandlePoints(bounds: Rect): { se: Point; rotate: Point } {
   };
 }
 
+let objectSelectionDrawn = false;
+
 /** Dashed selection outline + handles for the active vector object, and snap guides while dragging. */
 function drawObjectSelection(): void {
   const layer = layers[activeIndex];
+  const hasSelection = Boolean(layer?.vector && tool === "select");
+  if (!hasSelection && !activeSnapGuides.length) {
+    // Nothing to draw: clear only a stale outline we drew earlier, and
+    // never wipe an unrelated in-progress shape/gradient preview.
+    if (objectSelectionDrawn) {
+      clearPreview();
+      objectSelectionDrawn = false;
+    }
+    return;
+  }
+  objectSelectionDrawn = true;
   const ctx = preview().getContext("2d");
   if (!ctx) return;
   ctx.clearRect(0, 0, preview().width, preview().height);
@@ -2422,12 +2458,11 @@ function onPointerMove(event: PointerEvent): void {
         }
       } else {
         const pointerAngle = Math.atan2(point.y - drag.center.y, point.x - drag.center.x);
-        let delta = ((pointerAngle - drag.startPointerAngle) * 180) / Math.PI;
+        const delta = ((pointerAngle - drag.startPointerAngle) * 180) / Math.PI;
         let angle = drag.originAngle + delta;
         while (angle > 180) angle -= 360;
         while (angle < -180) angle += 360;
         v.angle = Math.round(angle);
-        void delta;
       }
       renderVectorLayer(layer);
       invalidateDocument();
@@ -2784,6 +2819,12 @@ async function exportPdf(): Promise<void> {
     return;
   }
   if (!/\.pdf$/i.test(target)) target = `${target.replace(/\.[^./\\]+$/, "")}.pdf`;
+  if (!/^([A-Za-z]:[\\/]|\\\\|\/)/.test(target)) {
+    // Resolve bare filenames next to the source image so the result is
+    // findable instead of landing in the process working directory.
+    const dir = sourcePath ? sourcePath.replace(/[^\\/]+$/, "") : "";
+    target = `${dir}${target}`;
+  }
   input("canvas-export-path").value = target;
   exportBusy = true;
   ($("canvas-export-save") as HTMLButtonElement).disabled = true;
@@ -3474,7 +3515,14 @@ function initialize(): void {
     // Native select popups emit Escape when they close, and focused controls
     // must handle their own Enter/Escape. Only the canvas surface gets Canvas
     // shortcuts.
-    if (event.key === "Escape" && !dialog.open && onCanvasSurfaceArea && !interactiveTarget) {
+    // Escape works anywhere in Canvas (not just on the surface) unless
+    // focus is in a text field/select or a dialog is open. Buttons keep
+    // working: Escape after clicking a toolbar button still exits.
+    const escapeBlocked = dialog.open
+      || ["INPUT", "TEXTAREA", "SELECT"].includes(target?.tagName ?? "")
+      || Boolean(target?.isContentEditable)
+      || (event.target === textInputEl && textInputEl.style.display !== "none");
+    if (event.key === "Escape" && !escapeBlocked) {
       event.preventDefault();
       event.stopPropagation();
       if ((tool === "crop" || tool === "select") && selection) {

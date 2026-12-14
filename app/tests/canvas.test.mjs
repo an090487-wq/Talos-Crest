@@ -712,3 +712,23 @@ test("image PDF has valid header, xref offsets and one page per image", () => {
     assert.equal(text.slice(offset, offset + `${n} 0 obj`.length), `${n} 0 obj`, `object ${n} offset`);
   }
 });
+
+test("canvas Escape handling is not gated on surface focus", () => {
+  const ui = readFileSync(resolve(appDir, "src/canvas/canvas-ui.ts"), "utf8");
+  assert.match(ui, /const escapeBlocked = dialog\.open/);
+  assert.match(ui, /event\.key === "Escape" && !escapeBlocked/);
+  assert.ok(!ui.includes('event.key === "Escape" && !dialog.open && onCanvasSurfaceArea'));
+});
+
+test("page switching is guarded during async transforms", () => {
+  const ui = readFileSync(resolve(appDir, "src/canvas/canvas-ui.ts"), "utf8");
+  assert.match(ui, /function loadPage[\s\S]{0,220}transformBusy/);
+  assert.match(ui, /function addPage[\s\S]{0,300}transformBusy/);
+  assert.match(ui, /function deleteCurrentPage[\s\S]{0,260}transformBusy/);
+});
+
+test("shape bounds include stroke width and duplicate skips full-bleed offset", () => {
+  const ui = readFileSync(resolve(appDir, "src/canvas/canvas-ui.ts"), "utf8");
+  assert.match(ui, /const pad = \(vector\.strokeWidth \|\| 0\) \/ 2;/);
+  assert.match(ui, /const fullBleed = bounds\.width >= width \* 0\.98/);
+});
