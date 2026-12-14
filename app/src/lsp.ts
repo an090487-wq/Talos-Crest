@@ -623,7 +623,9 @@ async function startSession(server: LspServerInfo, root: string | null): Promise
           ? { tsserver: { path: server.tsserver_path, fallbackPath: server.tsserver_path } }
           : {},
       },
-      20000,
+      // JDT-LS cold start (workspace import) routinely exceeds the
+      // default budget; other servers answer in well under a second.
+      server.language_id === "java" ? 180_000 : 20_000,
     )) as { capabilities?: Record<string, unknown> } | null;
 
     const capabilities = result?.capabilities ?? {};

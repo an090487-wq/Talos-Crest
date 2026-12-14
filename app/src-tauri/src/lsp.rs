@@ -103,6 +103,95 @@ mod desktop {
             .map_err(|error| format!("could not locate Talos data directory: {error}"))
     }
 
+    /// Platform configuration directory shipped in the JDT-LS tarball.
+    pub(crate) fn jdtls_config_dir_name() -> &'static str {
+        #[cfg(target_os = "macos")]
+        {
+            "config_mac"
+        }
+        #[cfg(target_os = "windows")]
+        {
+            "config_win"
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            "config_linux"
+        }
+    }
+
+    /// Finds the Equinox launcher jar inside a JDT-LS install's
+    /// `plugins/` directory (versioned file name; newest wins).
+    pub(crate) fn equinox_launcher_jar(dir: &Path) -> Option<PathBuf> {
+        let plugins = dir.join("plugins");
+        let mut candidates: Vec<PathBuf> = std::fs::read_dir(&plugins)
+            .ok()?
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|name| name.starts_with("org.eclipse.equinox.launcher_") && name.ends_with(".jar"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        candidates.sort();
+        candidates.pop()
+    }
+
+    /// JVM/Equinox arguments for the managed JDT-LS launch. Mirrors the
+    /// upstream `bin/jdtls.py` launcher (verified against the pinned
+    /// milestone) so behaviour matches Eclipse's own script.
+    pub(crate) fn jdtls_args(jar: &Path, config_dir: &Path, data_dir: &Path) -> Vec<String> {
+        let mut args: Vec<String> = [
+            "-Declipse.application=org.eclipse.jdt.ls.core.id1",
+            "-Dosgi.bundles.defaultStartLevel=4",
+            "-Declipse.product=org.eclipse.jdt.ls.core.product",
+            "-Dosgi.checkConfiguration=true",
+            "-Xms1G",
+            "--add-modules=ALL-SYSTEM",
+        ]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+        args.push(format!(
+            "-Dosgi.sharedConfiguration.area={}",
+            config_dir.display()
+        ));
+        args.push("-Dosgi.sharedConfiguration.area.readOnly=true".to_string());
+        args.push("-Dosgi.configuration.cascaded=true".to_string());
+        args.push("--add-opens".to_string());
+        args.push("java.base/java.util=ALL-UNNAMED".to_string());
+        args.push("--add-opens".to_string());
+        args.push("java.base/java.lang=ALL-UNNAMED".to_string());
+        args.push("-jar".to_string());
+        args.push(jar.to_string_lossy().into_owned());
+        args.push("-data".to_string());
+        args.push(data_dir.to_string_lossy().into_owned());
+        args
+    }
+
+    /// Parses the major version out of `java -version` output
+    /// (`openjdk version "21.0.13" ...` -> 21; legacy 1.8 -> 8).
+    pub(crate) fn parse_java_major_version(output: &str) -> Option<u32> {
+        let marker = output.find("version \"")?;
+        let rest = &output[marker + "version \"".len()..];
+        let version = rest.split('"').next()?;
+        let mut parts = version.split('.');
+        let first: u32 = parts.next()?.parse().ok()?;
+        if first == 1 {
+            parts.next()?.parse().ok()
+        } else {
+            Some(first)
+        }
+    }
+
+    fn java_major_version(java: &Path) -> Option<u32> {
+        let mut probe = std::process::Command::new(java);
+        probe.arg("-version");
+        let out = crate::run_captured_bounded(probe, std::time::Duration::from_secs(15)).ok()?;
+        parse_java_major_version(&format!("{}{}", out.stdout, out.stderr))
+    }
+
     /// Resolves a Talos-managed server install under `dir`, if present.
     /// Pure path logic (tool paths injected) so it is unit-testable.
     pub(crate) fn managed_entry_for(
@@ -110,6 +199,7 @@ mod desktop {
         language_id: &str,
         node: Option<&Path>,
         python: Option<&Path>,
+        java: Option<&Path>,
     ) -> Option<(PathBuf, Vec<String>, Vec<(String, String)>, Option<String>)> {
         match language_id {
             "typescript" | "javascript" => {
@@ -154,6 +244,21 @@ mod desktop {
                     None
                 }
             }
+            "java" => {
+                let java = java?;
+                let jar = equinox_launcher_jar(dir)?;
+                let config_dir = dir.join(jdtls_config_dir_name());
+                if !config_dir.is_dir() {
+                    return None;
+                }
+                let data_dir = dir.join("workspace");
+                Some((
+                    java.to_path_buf(),
+                    jdtls_args(&jar, &config_dir, &data_dir),
+                    Vec::new(),
+                    None,
+                ))
+            }
             _ => None,
         }
     }
@@ -177,9 +282,17 @@ mod desktop {
         language: &talos_core::language::Language,
     ) -> Option<(PathBuf, Vec<String>, Vec<(String, String)>, Option<String>)> {
         let dir = managed_lsp_dir(app, &language.id).ok()?;
-        let node = crate::find_on_path("node");
+        let node = crate::find_on_path("node").or_else(|| crate::find_on_path("node.exe"));
         let python = crate::find_on_path("python3").or_else(|| crate::find_on_path("python"));
-        managed_entry_for(&dir, &language.id, node.as_deref(), python.as_deref())
+        let java = crate::find_on_path("java").or_else(|| crate::find_on_path("java.exe"));
+        let entry =
+            managed_entry_for(&dir, &language.id, node.as_deref(), python.as_deref(), java.as_deref());
+        if entry.is_some() && language.id == "java" {
+            // JDT-LS keeps its workspace state under the -data directory;
+            // Equinox expects it to exist (or creates it unreliably).
+            let _ = std::fs::create_dir_all(dir.join("workspace"));
+        }
+        entry
     }
 
     /// Serializes one JSON-RPC value with the LSP `Content-Length` header.
@@ -425,6 +538,84 @@ mod desktop {
         .find(|candidate| candidate.is_file())
     }
 
+    /// Pinned JDT-LS milestone for managed installs. 1.54.0 is verified
+    /// against Java 21 (upstream requires >= 21); newer milestones
+    /// (1.64+) require Java 25, so the pin only moves deliberately.
+    const JDTLS_DOWNLOAD_URL: &str = "https://download.eclipse.org/jdtls/milestones/1.54.0/jdt-language-server-1.54.0-202511261751.tar.gz";
+    const JDTLS_MAX_DOWNLOAD_BYTES: usize = 256 * 1024 * 1024;
+
+    fn safe_jdtls_path(base: &Path, entry_path: &Path) -> Option<PathBuf> {
+        use std::path::Component;
+        if entry_path.is_absolute() {
+            return None;
+        }
+        let mut out = base.to_path_buf();
+        for component in entry_path.components() {
+            match component {
+                Component::Normal(part) => out.push(part),
+                Component::CurDir => {}
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+
+    fn install_jdtls(dir: &Path) -> Result<(), String> {
+        let bytes = tauri::async_runtime::block_on(async {
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(600))
+                .build()
+                .map_err(|error| format!("could not build HTTP client: {error}"))?;
+            let response = client
+                .get(JDTLS_DOWNLOAD_URL)
+                .send()
+                .await
+                .map_err(|error| format!("JDT-LS download failed: {error}"))?;
+            if !response.status().is_success() {
+                return Err(format!("JDT-LS download failed with HTTP {}", response.status()));
+            }
+            let bytes = response
+                .bytes()
+                .await
+                .map_err(|error| format!("JDT-LS download failed: {error}"))?;
+            Ok::<_, String>(bytes)
+        })?;
+        if bytes.len() > JDTLS_MAX_DOWNLOAD_BYTES {
+            return Err("JDT-LS download exceeded the size limit".to_string());
+        }
+        let reader = std::io::Cursor::new(bytes);
+        let gz = flate2::read::GzDecoder::new(reader);
+        let mut archive = tar::Archive::new(gz);
+        let mut extracted = 0usize;
+        for entry in archive
+            .entries()
+            .map_err(|error| format!("could not read JDT-LS archive: {error}"))?
+        {
+            let mut entry =
+                entry.map_err(|error| format!("could not read JDT-LS archive entry: {error}"))?;
+            let rel = entry
+                .path()
+                .map_err(|error| format!("bad path in JDT-LS archive: {error}"))?
+                .into_owned();
+            let dest = safe_jdtls_path(dir, &rel)
+                .ok_or_else(|| "JDT-LS archive contains an unsafe path".to_string())?;
+            if entry.header().entry_type().is_file() {
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|error| format!("could not create JDT-LS directory: {error}"))?;
+                }
+                entry
+                    .unpack(&dest)
+                    .map_err(|error| format!("could not extract JDT-LS: {error}"))?;
+                extracted += 1;
+            }
+        }
+        if extracted == 0 {
+            return Err("JDT-LS archive contained no files".to_string());
+        }
+        Ok(())
+    }
+
     fn lsp_ensure_server_sync(
         app: &tauri::AppHandle,
         language_id: &str,
@@ -514,6 +705,23 @@ mod desktop {
                     "python-lsp-server",
                 ]);
                 run_lsp_install(command, "pip")?;
+            }
+            "java" => {
+                let java = crate::find_on_path("java")
+                    .or_else(|| crate::find_on_path("java.exe"))
+                    .ok_or_else(|| {
+                        "Java was not found on PATH. Install a JDK 21 or newer, then reopen this file."
+                            .to_string()
+                    })?;
+                if let Some(major) = java_major_version(&java) {
+                    if major < 21 {
+                        return Err(format!(
+                            "The managed Java language server needs Java 21 or newer; found Java {major}. Install a newer JDK, then reopen this file."
+                        ));
+                    }
+                }
+                install_jdtls(&dir)?;
+                let _ = std::fs::create_dir_all(dir.join("workspace"));
             }
             _ => {
                 return Err(format!(
@@ -605,9 +813,9 @@ mod desktop {
             let python = PathBuf::from("/usr/bin/python3");
 
             // Nothing installed yet.
-            assert!(managed_entry_for(&dir, "typescript", Some(&node), None).is_none());
-            assert!(managed_entry_for(&dir, "python", None, Some(&python)).is_none());
-            assert!(managed_entry_for(&dir, "rust", Some(&node), Some(&python)).is_none());
+            assert!(managed_entry_for(&dir, "typescript", Some(&node), None, None).is_none());
+            assert!(managed_entry_for(&dir, "python", None, Some(&python), None).is_none());
+            assert!(managed_entry_for(&dir, "rust", Some(&node), Some(&python), None).is_none());
 
             // TypeScript entry appears after install (cli.mjs alone is not
             // enough: classic tsserver.js must also be present).
@@ -619,7 +827,7 @@ mod desktop {
             std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
             std::fs::write(&entry, "").unwrap();
             assert!(
-                managed_entry_for(&dir, "javascript", Some(&node), None).is_none(),
+                managed_entry_for(&dir, "javascript", Some(&node), None, None).is_none(),
                 "cli.mjs without tsserver.js must not resolve"
             );
             let tsserver = dir
@@ -629,7 +837,7 @@ mod desktop {
                 .join("tsserver.js");
             std::fs::create_dir_all(tsserver.parent().unwrap()).unwrap();
             std::fs::write(&tsserver, "").unwrap();
-            let resolved = managed_entry_for(&dir, "javascript", Some(&node), None).expect("ts entry");
+            let resolved = managed_entry_for(&dir, "javascript", Some(&node), None, None).expect("ts entry");
             assert_eq!(resolved.0, node);
             assert_eq!(resolved.1[0], entry.to_string_lossy());
             assert_eq!(resolved.1[1], "--stdio");
@@ -637,10 +845,41 @@ mod desktop {
 
             // Python entry via package directory + PYTHONPATH env.
             std::fs::create_dir_all(dir.join("pylsp")).unwrap();
-            let resolved = managed_entry_for(&dir, "python", None, Some(&python)).expect("py entry");
+            let resolved = managed_entry_for(&dir, "python", None, Some(&python), None).expect("py entry");
             assert_eq!(resolved.0, python);
             assert_eq!(resolved.1, vec!["-m".to_string(), "pylsp".to_string()]);
             assert!(resolved.2[0].1.starts_with(&dir.to_string_lossy().into_owned()));
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn managed_java_entry_requires_launcher_and_config() {
+            let unique = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!("talos-managed-java-{unique}"));
+            let java = PathBuf::from("/usr/bin/java");
+            assert!(managed_entry_for(&dir, "java", None, None, Some(&java)).is_none());
+
+            let plugins = dir.join("plugins");
+            std::fs::create_dir_all(&plugins).unwrap();
+            std::fs::write(plugins.join("org.eclipse.equinox.launcher_1.7.100.jar"), "").unwrap();
+            // Jar alone is not enough: the platform config dir must exist.
+            assert!(managed_entry_for(&dir, "java", None, None, Some(&java)).is_none());
+
+            std::fs::create_dir_all(dir.join(jdtls_config_dir_name())).unwrap();
+            let resolved = managed_entry_for(&dir, "java", None, None, Some(&java)).expect("java entry");
+            assert_eq!(resolved.0, java);
+            assert!(resolved.1.iter().any(|a| a == "-jar"));
+            assert!(resolved.1.iter().any(|a| a.ends_with("org.eclipse.equinox.launcher_1.7.100.jar")));
+            assert!(resolved.1.iter().any(|a| a == "-data"));
+            assert!(resolved.1.iter().any(|a| a.contains("workspace")));
+
+            assert_eq!(parse_java_major_version("openjdk version \"21.0.13\" 2026-10-20"), Some(21));
+            assert_eq!(parse_java_major_version("java version \"1.8.0_392\""), Some(8));
+            assert_eq!(parse_java_major_version("no version here"), None);
 
             let _ = std::fs::remove_dir_all(&dir);
         }
