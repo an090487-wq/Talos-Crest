@@ -56,6 +56,9 @@ const {
   POSTER_PRESETS,
   alignRectInCanvas,
   rotatedBounds,
+  wrapTextLines,
+  snapObjectPosition,
+  buildImagePdf,
 } = canvasModule.exports;
 
 const {
@@ -667,4 +670,45 @@ test("canvas snapshots preserve editable vector objects", () => {
   const ui = readFileSync(resolve(appDir, "src/canvas/canvas-ui.ts"), "utf8");
   assert.match(ui, /vector: cloneVector\(layer\.vector\)/);
   assert.match(ui, /function renderVectorLayer/);
+});
+
+test("text wrapping respects width, newlines and long words", () => {
+  const measure = (s) => s.length * 10;
+  assert.deepEqual(wrapTextLines("hello world again", 110, measure), ["hello world", "again"]);
+  assert.deepEqual(wrapTextLines("one\ntwo three", 200, measure), ["one", "two three"]);
+  assert.deepEqual(wrapTextLines("abcdefghij", 35, measure), ["abc", "def", "ghi", "j"]);
+  assert.deepEqual(wrapTextLines("no wrap needed", 0, measure), ["no wrap needed"]);
+});
+
+test("snap aligns to canvas center and nearby object edges", () => {
+  const nearCenter = snapObjectPosition({ x: 146, y: 20, width: 100, height: 50 }, 400, 300, [], 8);
+  assert.equal(nearCenter.x, 150);
+  assert.deepEqual(nearCenter.guides, [{ orientation: "vertical", at: 200 }]);
+  const nearOther = snapObjectPosition(
+    { x: 303, y: 20, width: 50, height: 50 }, 1000, 300,
+    [{ x: 100, y: 0, width: 200, height: 50 }], 8,
+  );
+  assert.equal(nearOther.x, 300);
+  const free = snapObjectPosition({ x: 513, y: 517, width: 50, height: 50 }, 1000, 1000, [], 4);
+  assert.deepEqual(free, { x: 513, y: 517, guides: [] });
+});
+
+test("image PDF has valid header, xref offsets and one page per image", () => {
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+  const pdf = buildImagePdf([
+    { jpeg, widthPt: 595, heightPt: 842, pixelWidth: 2480, pixelHeight: 3508 },
+    { jpeg, widthPt: 595, heightPt: 842, pixelWidth: 2480, pixelHeight: 3508 },
+  ]);
+  const text = new TextDecoder("latin1").decode(pdf);
+  assert.ok(text.startsWith("%PDF-1.4"));
+  assert.match(text, /\/Count 2/);
+  assert.match(text, /\/MediaBox \[0 0 595 842\]/);
+  const xrefAt = text.indexOf("xref\n");
+  const lines = text.slice(xrefAt).split("\n");
+  const count = Number(lines[1].split(" ")[1]);
+  assert.equal(count, 9);
+  for (let n = 1; n < count; n++) {
+    const offset = Number(lines[2 + n].slice(0, 10));
+    assert.equal(text.slice(offset, offset + `${n} 0 obj`.length), `${n} 0 obj`, `object ${n} offset`);
+  }
 });

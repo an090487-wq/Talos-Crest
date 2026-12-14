@@ -681,6 +681,11 @@
       .canvas-swatch:hover { border-color: var(--accent); transform: translateY(-1px); }
       .canvas-two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
       #canvas-layers { display: flex; flex-direction: column; gap: 4px; min-height: 96px; max-height: 280px; overflow: auto; padding: 4px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); }
+      #canvas-pages { display: flex; flex-direction: column; gap: 4px; max-height: 180px; overflow: auto; padding: 4px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); }
+      .canvas-page-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 8px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text); font-size: var(--font-sm); text-align: left; }
+      .canvas-page-row:hover { background: var(--panel); }
+      .canvas-page-row.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
+      .canvas-page-row .muted { margin-left: auto; }
       .canvas-layer { display: flex; align-items: center; gap: 6px; padding: 5px 6px; border: 1px solid transparent; border-left: 2px solid transparent; border-radius: var(--radius-sm); transition: background-color .12s ease, border-color .12s ease; }
       .canvas-layer:hover { background: var(--surface-raised); }
       .canvas-layer.active { border-color: var(--line); border-left-color: var(--accent); background: var(--surface-raised); }
@@ -1945,6 +1950,15 @@
         </div>
         <aside id="canvas-inspector" aria-label="Canvas properties">
           <section class="canvas-section">
+            <header><h3>Pages</h3><span id="canvas-page-count-panel" class="muted">1 page</span></header>
+            <div id="canvas-pages" role="list" aria-label="Document pages"></div>
+            <div class="canvas-section-actions">
+              <button id="canvas-add-page" type="button" class="mini">+ Page</button>
+              <button id="canvas-duplicate-page" type="button" class="mini" title="Duplicate this page">Duplicate page</button>
+              <button id="canvas-delete-page" type="button" class="mini">Delete page</button>
+            </div>
+          </section>
+          <section class="canvas-section">
             <header><h3>Layers</h3><span id="canvas-layer-count-panel" class="muted">0 layers</span></header>
             <div id="canvas-layers" role="list" aria-label="Layers"></div>
             <div class="canvas-section-actions">
@@ -1968,6 +1982,8 @@
               <label>Stroke width <input id="obj-stroke-width" type="number" min="0" max="200" step="1" aria-label="Stroke width" /></label>
               <label>Corner radius <input id="obj-radius" type="number" min="0" max="500" step="1" aria-label="Corner radius" /></label>
               <label class="canvas-two-col">Shadow <input id="obj-shadow" type="checkbox" /></label>
+              <label class="canvas-two-col">Gradient fill <input id="obj-gradient" type="checkbox" /></label>
+              <label>Gradient to <input id="obj-gradient-to" type="color" aria-label="Gradient end color" /></label>
             </div>
             <div id="canvas-object-common" class="hidden">
               <label>Color <input id="obj-color" type="color" aria-label="Text color" /></label>
@@ -1978,7 +1994,7 @@
             <div id="canvas-object-geometry" class="hidden">
               <label>X <input id="obj-x" type="number" step="1" aria-label="Object X position" /></label>
               <label>Y <input id="obj-y" type="number" step="1" aria-label="Object Y position" /></label>
-              <label>Width <input id="obj-width" type="number" min="1" step="1" aria-label="Object width" /></label>
+              <label>Width <input id="obj-width" type="number" min="0" step="1" aria-label="Object width (0 = auto text width)" title="Shapes: width in pixels. Text: wrap box width, 0 = auto" /></label>
               <label>Height <input id="obj-height" type="number" min="1" step="1" aria-label="Object height" /></label>
               <label>Rotation <input id="obj-angle" type="range" min="-180" max="180" step="1" aria-label="Object rotation" /></label>
               <div class="canvas-section-actions" role="group" aria-label="Align object to canvas">
@@ -2217,6 +2233,11 @@
         <label style="grid-column: 1 / -1;"><span id="canvas-export-extension">PNG</span> · quality is ignored by PNG</label>
       </div>
       <div class="workspace-dialog-status" id="canvas-export-status" role="status">Ready.</div>
+      <div class="workspace-dialog-actions">
+        <span class="settings-note">PDF exports every page at print size (300 DPI for large documents).</span>
+        <span class="spacer"></span>
+        <button id="canvas-export-pdf" type="button" class="accent">Export PDF (all pages)</button>
+      </div>
       <div class="confirm-actions">
         <label class="workspace-dialog-setting"><input id="canvas-export-overwrite" type="checkbox" /> Overwrite an existing file at this destination</label>
         <button id="canvas-export-cancel" value="cancel">Cancel</button>

@@ -554,6 +554,175 @@ export function rotatedBounds(width: number, height: number, angle: number): { w
   };
 }
 
+/**
+ * Word-wraps text to a pixel width using a caller-supplied measurer.
+ * Explicit newlines are honored; words longer than the width are split.
+ */
+export function wrapTextLines(
+  text: string,
+  maxWidth: number,
+  measure: (line: string) => number,
+): string[] {
+  if (!(maxWidth > 0)) return text.split("\n");
+  const out: string[] = [];
+  for (const paragraph of text.split("\n")) {
+    if (paragraph === "") {
+      out.push("");
+      continue;
+    }
+    let current = "";
+    const flush = () => {
+      out.push(current);
+      current = "";
+    };
+    for (const word of paragraph.split(" ")) {
+      if (word === "") continue;
+      const candidate = current ? `${current} ${word}` : word;
+      if (measure(candidate) <= maxWidth || !current) {
+        if (measure(candidate) <= maxWidth) {
+          current = candidate;
+          continue;
+        }
+        // Single word wider than the box: hard-split it.
+        let rest = word;
+        while (rest) {
+          let cut = rest.length;
+          while (cut > 1 && measure(rest.slice(0, cut)) > maxWidth) cut--;
+          out.push(rest.slice(0, cut));
+          rest = rest.slice(cut);
+        }
+        current = "";
+        continue;
+      }
+      flush();
+      current = word;
+    }
+    if (current || !paragraph) out.push(current);
+  }
+  return out.length ? out : [""];
+}
+
+export interface SnapGuide {
+  orientation: "vertical" | "horizontal";
+  at: number;
+}
+
+export interface SnapResult {
+  x: number;
+  y: number;
+  guides: SnapGuide[];
+}
+
+/**
+ * Snaps a proposed object position to canvas edges/centers and to the
+ * edges/centers of other objects within `threshold` document pixels.
+ * Returns the adjusted top-left corner plus the guide lines to draw.
+ */
+export function snapObjectPosition(
+  proposed: { x: number; y: number; width: number; height: number },
+  canvasWidth: number,
+  canvasHeight: number,
+  others: readonly { x: number; y: number; width: number; height: number }[],
+  threshold: number,
+): SnapResult {
+  const guides: SnapGuide[] = [];
+  let { x, y } = proposed;
+  const { width: w, height: h } = proposed;
+  const snapAxis = (
+    value: number,
+    size: number,
+    canvasSize: number,
+    otherEdges: number[],
+    orientation: "vertical" | "horizontal",
+  ): number => {
+    const mine = [value, value + size / 2, value + size];
+    const targets = [0, canvasSize / 2, canvasSize, ...otherEdges];
+    let bestDelta = 0;
+    let bestAt: number | null = null;
+    for (const target of targets) {
+      for (const edge of mine) {
+        const delta = target - edge;
+        if (Math.abs(delta) <= threshold && Math.abs(delta) < Math.abs(bestDelta || Number.POSITIVE_INFINITY)) {
+          bestDelta = delta;
+          bestAt = target;
+        }
+      }
+    }
+    if (bestAt !== null && bestDelta !== 0) guides.push({ orientation, at: bestAt });
+    else if (bestAt !== null) guides.push({ orientation, at: bestAt });
+    return value + bestDelta;
+  };
+  const otherVerticalEdges = others.flatMap((o) => [o.x, o.x + o.width / 2, o.x + o.width]);
+  const otherHorizontalEdges = others.flatMap((o) => [o.y, o.y + o.height / 2, o.y + o.height]);
+  x = snapAxis(x, w, canvasWidth, otherVerticalEdges, "vertical");
+  y = snapAxis(y, h, canvasHeight, otherHorizontalEdges, "horizontal");
+  return { x, y, guides };
+}
+
+/**
+ * Builds a minimal valid PDF (one image XObject per page, JPEG already
+ * encoded) with correct cross-reference offsets. Pages are sized in
+ * PDF points. Used for print export of poster/slide documents.
+ */
+export function buildImagePdf(
+  pages: { jpeg: Uint8Array; widthPt: number; heightPt: number; pixelWidth: number; pixelHeight: number }[],
+): Uint8Array {
+  if (!pages.length) throw new Error("buildImagePdf needs at least one page");
+  const encoder = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  const offsets: number[] = [];
+  let length = 0;
+  const push = (data: Uint8Array) => {
+    chunks.push(data);
+    length += data.byteLength;
+  };
+  push(encoder.encode("%PDF-1.4\n"));
+  push(new Uint8Array([0x25, 0xff, 0xff, 0xff, 0xff, 0x0a]));
+  const obj = (num: number, body: string | Uint8Array) => {
+    offsets[num] = length;
+    push(encoder.encode(`${num} 0 obj\n`));
+    if (typeof body === "string") push(encoder.encode(body));
+    else push(body);
+    push(encoder.encode("\nendobj\n"));
+  };
+  const pageObjNums: number[] = [];
+  pages.forEach((page, index) => {
+    const imageNum = 3 + index * 3;
+    const contentNum = imageNum + 1;
+    const pageNum = imageNum + 2;
+    pageObjNums.push(pageNum);
+    const w = Math.max(1, Math.round(page.widthPt * 100) / 100);
+    const h = Math.max(1, Math.round(page.heightPt * 100) / 100);
+    const header = encoder.encode(
+      `${imageNum} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${page.pixelWidth} /Height ${page.pixelHeight} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${page.jpeg.byteLength} >>\nstream\n`,
+    );
+    offsets[imageNum] = length;
+    push(header);
+    push(page.jpeg);
+    push(encoder.encode("\nendstream\nendobj\n"));
+    const content = `q\n${w} 0 0 ${h} 0 0 cm\n/Im${index} Do\nQ\n`;
+    obj(contentNum, `<< /Length ${content.length} >>\nstream\n${content}endstream`);
+    obj(pageNum, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Contents ${contentNum} 0 R /Resources << /XObject << /Im${index} ${imageNum} 0 R >> >> >>`);
+  });
+  obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+  obj(2, `<< /Type /Pages /Kids [${pageObjNums.map((n) => `${n} 0 R`).join(" ")}] /Count ${pages.length} >>`);
+  const xrefStart = length;
+  const total = 2 + pages.length * 3;
+  let xref = `xref\n0 ${total + 1}\n0000000000 65535 f \n`;
+  for (let n = 1; n <= total; n++) {
+    xref += `${String(offsets[n] ?? 0).padStart(10, "0")} 00000 n \n`;
+  }
+  xref += `trailer\n<< /Size ${total + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
+  push(encoder.encode(xref));
+  const out = new Uint8Array(length);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return out;
+}
+
 export const EXPORT_PRESETS: ExportPreset[] = [
   { id: "source", label: "Source resolution (PNG)", suffix: "-edited", width: null, height: null, mime: "image/png", quality: 100 },
   { id: "web", label: "Web asset (WebP 90)", suffix: "-web", width: null, height: null, mime: "image/webp", quality: 90 },

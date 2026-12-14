@@ -12,8 +12,9 @@ import {
   constrainSquare, estimateRgbaBytes, exportExtensionForMime, exportPathWithScale, fitWithin, hexToRgb,
   historyOptionsForBytes,
   isValidDocumentSize, lineEndpoints, measureBetween, nextLayerName, normalizeBlendMode, normalizeColor, normalizeExportPath,
-  normalizeOpacity, regularPolygonPoints, reorderLayers, resizeDimensions, rgbToHex, rgbToHsl, rotatedBounds,
-  snapPoint, starPoints, unionRect, type AlignMode, type BlendMode, type CropHandle, type Point, type Rect, type Size,
+  buildImagePdf, normalizeOpacity, regularPolygonPoints, reorderLayers, resizeDimensions, rgbToHex, rgbToHsl, rotatedBounds,
+  snapObjectPosition, snapPoint, starPoints, unionRect, wrapTextLines,
+  type AlignMode, type BlendMode, type CropHandle, type Point, type Rect, type Size,
 } from "./image-core";
 import {
   applyFilter, applyGrading, BLUR_CSS, boxBlurPixels, cleanupLogoPixels, computeHistogram, cropWithPaddingPixels,
@@ -50,6 +51,8 @@ interface VectorText {
   text: string;
   x: number;
   y: number;
+  /** Wrap width in document pixels; 0 = no wrapping (lines as authored). */
+  boxWidth: number;
   fontSize: number;
   fontFamily: string;
   fontWeight: string;
@@ -68,6 +71,8 @@ interface VectorShape {
   height: number;
   filled: boolean;
   fill: string;
+  /** When set, fill is a two-stop linear gradient instead of `fill`. */
+  gradient?: { angle: number; from: string; to: string };
   stroke: string;
   strokeWidth: number;
   radius: number;
@@ -96,6 +101,14 @@ interface Snapshot {
   layers: Layer[];
 }
 
+interface CanvasPage {
+  name: string;
+  width: number;
+  height: number;
+  layers: Layer[];
+  history: BoundedHistory<Snapshot> | null;
+}
+
 type WorkerResult = ImageBitmap | Uint8Array | DecodedImage | string[];
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -122,6 +135,8 @@ let width = 0;
 let height = 0;
 let layers: Layer[] = [];
 let activeIndex = 0;
+let pages: CanvasPage[] = [];
+let activePage = 0;
 let sourcePath: string | null = null;
 let svgSource: string | null = null;
 let zoom = 1;
@@ -137,7 +152,22 @@ let brushOpacity = 100;
 let fontSize = 20;
 let fontFamily = "Inter, system-ui, sans-serif";
 let fontWeight = "400";
-let vectorDrag: { layerId: string; start: Point; originX: number; originY: number; moved: boolean } | null = null;
+type VectorDragMode = "move" | "resize" | "rotate";
+let vectorDrag: {
+  layerId: string;
+  mode: VectorDragMode;
+  start: Point;
+  originX: number;
+  originY: number;
+  originWidth: number;
+  originHeight: number;
+  originBoxWidth: number;
+  originAngle: number;
+  startPointerAngle: number;
+  center: Point;
+  moved: boolean;
+} | null = null;
+let activeSnapGuides: { orientation: "vertical" | "horizontal"; at: number }[] = [];
 let shapeFilled = false;
 let shapeSides = 6;
 let selection: Rect | null = null;
@@ -273,6 +303,104 @@ function restore(snapshot: Snapshot): void {
   }
   resizeSurface();
   renderAll();
+}
+
+function stashCurrentPage(): void {
+  const page = pages[activePage];
+  if (!page) return;
+  page.width = width;
+  page.height = height;
+  page.layers = layers;
+  page.history = history;
+}
+
+function resetPages(name: string): void {
+  pages = [{ name, width, height, layers, history: null }];
+  activePage = 0;
+}
+
+function loadPage(index: number, stash = true): void {
+  if (index < 0 || index >= pages.length) return;
+  if (stash) stashCurrentPage();
+  activePage = index;
+  const page = pages[index];
+  width = page.width;
+  height = page.height;
+  layers = page.layers;
+  activeIndex = Math.max(0, Math.min(activeIndex, Math.max(0, layers.length - 1)));
+  history = page.history ?? createHistory(capture());
+  page.history = history;
+  clearTransientState();
+  resizeSurface();
+  fitZoom();
+  renderAll();
+}
+
+function renderPages(): void {
+  const list = $("canvas-pages");
+  if (!list) return;
+  list.replaceChildren();
+  pages.forEach((page, index) => {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "canvas-page-row" + (index === activePage ? " active" : "");
+    row.setAttribute("role", "listitem");
+    const label = document.createElement("span");
+    label.textContent = `${index + 1}. ${page.name}`;
+    const dims = document.createElement("span");
+    dims.className = "muted";
+    dims.textContent = `${page.width}×${page.height}`;
+    row.append(label, dims);
+    row.addEventListener("click", () => loadPage(index));
+    list.appendChild(row);
+  });
+  $("canvas-page-count-panel").textContent = `${pages.length} page${pages.length === 1 ? "" : "s"}`;
+}
+
+function cloneLayerForPage(layer: Layer): Layer {
+  return {
+    id: String(nextLayerId++), name: layer.name, visible: layer.visible,
+    opacity: layer.opacity, blendMode: layer.blendMode,
+    canvas: cloneCanvas(layer.canvas), vector: cloneVector(layer.vector),
+  };
+}
+
+function addPage(duplicate: boolean): void {
+  if (!width || !height) {
+    status("Open or create a document first.");
+    return;
+  }
+  stashCurrentPage();
+  const name = `Slide ${pages.length + 1}`;
+  let pageLayers: Layer[];
+  if (duplicate) {
+    pageLayers = layers.map(cloneLayerForPage);
+  } else {
+    const canvas = createLayerCanvas(width, height);
+    const ctx = context2d(canvas);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, width, height);
+    pageLayers = [{ id: String(nextLayerId++), name: "Background", visible: true, opacity: 1, blendMode: "source-over" as BlendMode, canvas }];
+  }
+  pages.push({ name, width, height, layers: pageLayers, history: null });
+  loadPage(pages.length - 1, false);
+  status(`Page ${pages.length} added.`);
+}
+
+function deleteCurrentPage(): void {
+  if (pages.length <= 1) {
+    status("A document needs at least one page.");
+    return;
+  }
+  const removed = pages[activePage];
+  if (removed?.history) {
+    // Release snapshot canvases held by the discarded page history.
+    removed.history.clear();
+  }
+  pages.splice(activePage, 1);
+  activePage = Math.min(activePage, pages.length - 1);
+  loadPage(activePage, false);
+  status("Page deleted.");
 }
 
 function createHistory(initial: Snapshot): BoundedHistory<Snapshot> {
@@ -464,12 +592,10 @@ function syncObjectInspector(): void {
   const bounds = vectorBounds(v);
   (input("obj-x")).value = String(Math.round(v.x));
   (input("obj-y")).value = String(Math.round(v.y));
-  (input("obj-width")).value = String(Math.round(bounds.width));
+  (input("obj-width")).value = String(Math.round(v.kind === "text" ? v.boxWidth : v.width));
   (input("obj-height")).value = String(Math.round(bounds.height));
   (input("obj-angle")).value = String(Math.round(v.angle));
-  const widthInput = input("obj-width") as HTMLInputElement;
   const heightInput = input("obj-height") as HTMLInputElement;
-  widthInput.disabled = v.kind === "text";
   heightInput.disabled = v.kind === "text";
   if (v.kind === "text") {
     const textEl = $("obj-text") as HTMLTextAreaElement;
@@ -486,6 +612,8 @@ function syncObjectInspector(): void {
     (input("obj-stroke-width")).value = String(Math.round(v.strokeWidth));
     (input("obj-radius")).value = String(Math.round(v.radius));
     (input("obj-shadow")).checked = v.shadow;
+    (input("obj-gradient")).checked = Boolean(v.gradient);
+    (input("obj-gradient-to")).value = normalizeColor(v.gradient?.to ?? "#2563eb", "#2563eb");
   }
 }
 
@@ -553,6 +681,8 @@ function createBlankDocument(docWidth: number, docHeight: number, background: st
   svgSource = null;
   clearTransientState();
   history = createHistory(capture());
+  resetPages("Untitled poster");
+  pages[0].history = history;
   resizeSurface();
   fitZoom();
   renderAll();
@@ -569,7 +699,7 @@ function applyPosterTemplate(template: string, background: string): void {
   };
   const addText = (text: string, x: number, y: number, fontSize: number, color: string, align: VectorText["align"], family: string, weight: string, name: string) => {
     addVectorLayer({
-      kind: "text", text, x, y, fontSize, fontFamily: FONT_FAMILIES[family] ?? FONT_FAMILIES.sans,
+      kind: "text", boxWidth: 0, text, x, y, fontSize, fontFamily: FONT_FAMILIES[family] ?? FONT_FAMILIES.sans,
       fontWeight: weight, align, color, lineHeight: 1.15, angle: 0,
     }, name);
   };
@@ -673,12 +803,14 @@ function renderLayers(): void {
   $("canvas-layer-count").textContent = count;
   $("canvas-layer-count-panel").textContent = count;
   syncObjectInspector();
+  drawObjectSelection();
 }
 
 function renderAll(): void {
   invalidateDocument();
   composite();
   renderLayers();
+  renderPages();
   updateChrome();
   updateHistoryButtons();
 }
@@ -1211,6 +1343,8 @@ function resetDocument(path: string | null, bitmap: ImageBitmap, message: string
   svgSource = sourceText;
   clearTransientState();
   history = createHistory(capture());
+  resetPages(path ? fileNameFromPath(path) : "Untitled");
+  pages[0].history = history;
   resizeSurface();
   fitZoom();
   renderAll();
@@ -1507,6 +1641,18 @@ function measureCtx(): CanvasRenderingContext2D | null {
   return measureCanvas.getContext("2d");
 }
 
+function wrappedTextLines(v: VectorText): string[] {
+  const ctx = measureCtx();
+  if (!ctx) return v.text.split("\n");
+  ctx.save();
+  ctx.font = textFont(v);
+  const lines = v.boxWidth > 0
+    ? wrapTextLines(v.text, v.boxWidth, (line) => ctx.measureText(line).width)
+    : v.text.split("\n");
+  ctx.restore();
+  return lines;
+}
+
 /** Axis-aligned bounds of a vector object in document pixels. */
 function vectorBounds(vector: VectorObject): Rect {
   if (vector.kind === "shape") {
@@ -1518,7 +1664,7 @@ function vectorBounds(vector: VectorObject): Rect {
   const ctx = measureCtx();
   ctx?.save();
   if (ctx) ctx.font = textFont(vector);
-  const lines = vector.text.split("\n");
+  const lines = wrappedTextLines(vector);
   let widest = 0;
   for (const line of lines) widest = Math.max(widest, ctx?.measureText(line).width ?? 0);
   ctx?.restore();
@@ -1570,6 +1716,15 @@ function renderVectorLayer(layer: Layer): void {
     ctx.strokeStyle = normalizeColor(v.stroke, "#59c7d4");
     ctx.lineWidth = Math.max(0, v.strokeWidth);
     ctx.lineJoin = "round";
+    if (v.gradient) {
+      const rad = (v.gradient.angle * Math.PI) / 180;
+      const dx = (Math.cos(rad) * v.width) / 2;
+      const dy = (Math.sin(rad) * v.height) / 2;
+      const grad = ctx.createLinearGradient(-dx, -dy, dx, dy);
+      grad.addColorStop(0, normalizeColor(v.gradient.from, "#59c7d4"));
+      grad.addColorStop(1, normalizeColor(v.gradient.to, "#2563eb"));
+      ctx.fillStyle = grad;
+    }
     if (v.shadow) {
       ctx.shadowColor = "rgba(0, 0, 0, 0.35)";
       ctx.shadowBlur = Math.max(4, Math.min(v.width, v.height) * 0.06);
@@ -1584,7 +1739,7 @@ function renderVectorLayer(layer: Layer): void {
     ctx.textAlign = v.align;
     ctx.textBaseline = "top";
     const step = v.fontSize * v.lineHeight;
-    v.text.split("\n").forEach((line, index) => {
+    wrappedTextLines(v).forEach((line, index) => {
       ctx.fillText(line, 0, index * step);
     });
   }
@@ -1600,6 +1755,58 @@ function addVectorLayer(vector: VectorObject, name: string): Layer {
   layers.push(layer);
   activeIndex = layers.length - 1;
   return layer;
+}
+
+function objectHandlePoints(bounds: Rect): { se: Point; rotate: Point } {
+  const handleOffset = 26 / Math.max(0.05, scaleX());
+  return {
+    se: { x: bounds.x + bounds.width, y: bounds.y + bounds.height },
+    rotate: { x: bounds.x + bounds.width / 2, y: bounds.y - handleOffset },
+  };
+}
+
+/** Dashed selection outline + handles for the active vector object, and snap guides while dragging. */
+function drawObjectSelection(): void {
+  const layer = layers[activeIndex];
+  const ctx = preview().getContext("2d");
+  if (!ctx) return;
+  ctx.clearRect(0, 0, preview().width, preview().height);
+  const accent = "#59c7d4";
+  ctx.save();
+  ctx.strokeStyle = accent;
+  ctx.fillStyle = accent;
+  for (const guide of activeSnapGuides) {
+    ctx.globalAlpha = 0.85;
+    ctx.lineWidth = 1.5 / Math.max(0.05, scaleX());
+    ctx.beginPath();
+    if (guide.orientation === "vertical") {
+      ctx.moveTo(guide.at, 0);
+      ctx.lineTo(guide.at, height);
+    } else {
+      ctx.moveTo(0, guide.at);
+      ctx.lineTo(width, guide.at);
+    }
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  if (layer?.vector && tool === "select") {
+    const bounds = vectorBounds(layer.vector);
+    const handles = objectHandlePoints(bounds);
+    const handleSize = 9 / Math.max(0.05, scaleX());
+    ctx.setLineDash([7 / Math.max(0.05, scaleX()), 5 / Math.max(0.05, scaleX())]);
+    ctx.lineWidth = 1.5 / Math.max(0.05, scaleX());
+    ctx.strokeRect(bounds.x, bounds.y, bounds.width, bounds.height);
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(bounds.x + bounds.width / 2, bounds.y);
+    ctx.lineTo(handles.rotate.x, handles.rotate.y);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(handles.rotate.x, handles.rotate.y, handleSize * 0.55, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(handles.se.x - handleSize / 2, handles.se.y - handleSize / 2, handleSize, handleSize);
+  }
+  ctx.restore();
 }
 
 function vectorLayerAt(point: Point): number {
@@ -2062,6 +2269,7 @@ function commitText(): void {
   const text = textInput.value.replace(/\s+$/g, "");
   const vector: VectorText = {
     kind: "text",
+    boxWidth: 0,
     text,
     x: Number(textInput.dataset.x) || 0,
     y: Number(textInput.dataset.y) || 0,
@@ -2118,20 +2326,49 @@ function onPointerDown(event: PointerEvent): void {
     return;
   }
   if (tool === "select") {
-    const hit = vectorLayerAt(point);
-    if (hit >= 0) {
-      const layer = layers[hit];
-      activeIndex = hit;
+    const tolerance = 12 / Math.max(0.05, scaleX());
+    const beginDrag = (index: number, mode: VectorDragMode) => {
+      const layer = layers[index];
+      const v = layer.vector!;
+      const bounds = vectorBounds(v);
       vectorDrag = {
         layerId: layer.id,
+        mode,
         start: point,
-        originX: layer.vector!.x,
-        originY: layer.vector!.y,
+        originX: v.x,
+        originY: v.y,
+        originWidth: v.kind === "shape" ? v.width : bounds.width,
+        originHeight: v.kind === "shape" ? v.height : bounds.height,
+        originBoxWidth: v.kind === "text" ? v.boxWidth || bounds.width : 0,
+        originAngle: v.angle,
+        startPointerAngle: Math.atan2(point.y - (bounds.y + bounds.height / 2), point.x - (bounds.x + bounds.width / 2)),
+        center: { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 },
         moved: false,
       };
       surface().setPointerCapture(event.pointerId);
+    };
+    const active = layers[activeIndex];
+    if (active?.vector) {
+      const handles = objectHandlePoints(vectorBounds(active.vector));
+      const dist = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
+      if (dist(point, handles.rotate) <= tolerance) {
+        activeIndex = layers.indexOf(active);
+        beginDrag(activeIndex, "rotate");
+        renderLayers();
+        return;
+      }
+      if (dist(point, handles.se) <= tolerance) {
+        beginDrag(activeIndex, "resize");
+        renderLayers();
+        return;
+      }
+    }
+    const hit = vectorLayerAt(point);
+    if (hit >= 0) {
+      activeIndex = hit;
+      beginDrag(hit, "move");
       renderLayers();
-      status(`${layer.name} selected. Drag to move.`);
+      status(`${layers[hit].name} selected. Drag to move; corners resize, top handle rotates.`);
       return;
     }
   }
@@ -2155,17 +2392,48 @@ function onPointerDown(event: PointerEvent): void {
 function onPointerMove(event: PointerEvent): void {
   eventShift = event.shiftKey;
   if (vectorDrag) {
-    const layer = layers.find((entry) => entry.id === vectorDrag!.layerId);
+    const drag = vectorDrag;
+    const layer = layers.find((entry) => entry.id === drag.layerId);
     const point = canvasPoint(event);
     if (layer?.vector) {
-      const dx = point.x - vectorDrag.start.x;
-      const dy = point.y - vectorDrag.start.y;
-      if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) vectorDrag.moved = true;
-      layer.vector.x = vectorDrag.originX + dx;
-      layer.vector.y = vectorDrag.originY + dy;
+      const v = layer.vector;
+      const dx = point.x - drag.start.x;
+      const dy = point.y - drag.start.y;
+      if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) drag.moved = true;
+      if (drag.mode === "move") {
+        const bounds = vectorBounds(v);
+        const originBounds = { ...bounds, x: bounds.x + (drag.originX - v.x), y: bounds.y + (drag.originY - v.y) };
+        const others = layers
+          .filter((entry) => entry.id !== layer.id && entry.visible && entry.vector)
+          .map((entry) => vectorBounds(entry.vector!));
+        const snapped = snapObjectPosition(
+          { x: originBounds.x + dx, y: originBounds.y + dy, width: originBounds.width, height: originBounds.height },
+          width, height, others, 6 / Math.max(0.05, scaleX()),
+        );
+        activeSnapGuides = snapped.guides;
+        v.x = drag.originX + (snapped.x - originBounds.x);
+        v.y = drag.originY + (snapped.y - originBounds.y);
+      } else if (drag.mode === "resize") {
+        if (v.kind === "shape") {
+          v.width = Math.max(4, drag.originWidth + dx);
+          v.height = Math.max(4, drag.originHeight + dy);
+        } else {
+          v.boxWidth = Math.max(24, drag.originBoxWidth + dx);
+        }
+      } else {
+        const pointerAngle = Math.atan2(point.y - drag.center.y, point.x - drag.center.x);
+        let delta = ((pointerAngle - drag.startPointerAngle) * 180) / Math.PI;
+        let angle = drag.originAngle + delta;
+        while (angle > 180) angle -= 360;
+        while (angle < -180) angle += 360;
+        v.angle = Math.round(angle);
+        void delta;
+      }
       renderVectorLayer(layer);
       invalidateDocument();
       composite();
+      drawObjectSelection();
+      syncObjectInspector();
     }
     return;
   }
@@ -2205,12 +2473,17 @@ function onPointerUp(event: PointerEvent): void {
     return;
   }
   if (vectorDrag) {
-    if (vectorDrag.moved) {
-      invalidateDocument();
-      pushHistory("Move object");
-      composite();
-    }
+    const label = vectorDrag.mode === "resize" ? "Resize object" : vectorDrag.mode === "rotate" ? "Rotate object" : "Move object";
+    const wasMoved = vectorDrag.moved;
     vectorDrag = null;
+    activeSnapGuides = [];
+    if (wasMoved) {
+      invalidateDocument();
+      pushHistory(label);
+      renderAll();
+    } else {
+      drawObjectSelection();
+    }
     return;
   }
   if (!dragStart) return;
@@ -2495,6 +2768,71 @@ async function encodeExportBitmap(
   } catch (error) {
     try { output.close(); } catch { /* already transferred or closed */ }
     throw error;
+  }
+}
+
+async function exportPdf(): Promise<void> {
+  if (exportBusy || transformBusy) {
+    $("canvas-export-status").textContent = "Wait for the current image operation to finish.";
+    return;
+  }
+  if (!layers.length || !pages.length) return;
+  const statusEl = $("canvas-export-status");
+  let target = input("canvas-export-path").value.trim();
+  if (!target) {
+    statusEl.textContent = "Choose a destination first (top field), then Export PDF.";
+    return;
+  }
+  if (!/\.pdf$/i.test(target)) target = `${target.replace(/\.[^./\\]+$/, "")}.pdf`;
+  input("canvas-export-path").value = target;
+  exportBusy = true;
+  ($("canvas-export-save") as HTMLButtonElement).disabled = true;
+  const saved = { width, height, layers, activeIndex, history, activePage };
+  try {
+    stashCurrentPage();
+    statusEl.textContent = `Flattening ${pages.length} page(s)…`;
+    const pdfPages: { jpeg: Uint8Array; widthPt: number; heightPt: number; pixelWidth: number; pixelHeight: number }[] = [];
+    for (const page of pages) {
+      width = page.width;
+      height = page.height;
+      layers = page.layers;
+      const bitmap = await flatten();
+      if (!bitmap) throw new Error("could not flatten a page");
+      const canvas = createLayerCanvas(bitmap.width, bitmap.height);
+      context2d(canvas).drawImage(bitmap, 0, 0);
+      bitmap.close();
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
+      if (!blob) throw new Error("could not encode a page as JPEG");
+      const dpi = Math.max(page.width, page.height) >= 2000 ? 300 : 96;
+      pdfPages.push({
+        jpeg: new Uint8Array(await blob.arrayBuffer()),
+        widthPt: (page.width * 72) / dpi,
+        heightPt: (page.height * 72) / dpi,
+        pixelWidth: page.width,
+        pixelHeight: page.height,
+      });
+    }
+    const pdf = buildImagePdf(pdfPages);
+    await writeBytes(target, pdf);
+    statusEl.textContent = `PDF written: ${pdfPages.length} page(s) to ${target}.`;
+    status(`PDF exported (${pdfPages.length} page${pdfPages.length === 1 ? "" : "s"}).`);
+  } catch (error) {
+    statusEl.textContent = `PDF export failed: ${String(error)}`;
+  } finally {
+    width = saved.width;
+    height = saved.height;
+    layers = saved.layers;
+    activeIndex = saved.activeIndex;
+    history = saved.history;
+    activePage = saved.activePage;
+    pages[saved.activePage].layers = saved.layers;
+    pages[saved.activePage].width = saved.width;
+    pages[saved.activePage].height = saved.height;
+    pages[saved.activePage].history = saved.history;
+    exportBusy = false;
+    ($("canvas-export-save") as HTMLButtonElement).disabled = false;
+    resizeSurface();
+    renderAll();
   }
 }
 
@@ -2843,6 +3181,10 @@ function initialize(): void {
 
   $("canvas-add-layer").addEventListener("click", addLayer);
   $("canvas-duplicate-layer").addEventListener("click", duplicateActiveLayer);
+  $("canvas-add-page").addEventListener("click", () => addPage(false));
+  $("canvas-duplicate-page").addEventListener("click", () => addPage(true));
+  $("canvas-delete-page").addEventListener("click", deleteCurrentPage);
+  $("canvas-export-pdf").addEventListener("click", () => void exportPdf());
   // Object inspector wiring (editable text/shape layers).
   $("obj-text").addEventListener("input", () => {
     mutateActiveVector((v) => { if (v.kind === "text") v.text = ($("obj-text") as HTMLTextAreaElement).value; }, "Edit text", false);
@@ -2869,12 +3211,23 @@ function initialize(): void {
   const shapeProp = (apply: (v: VectorShape) => void) => (event: Event) => {
     mutateActiveVector((v) => { if (v.kind === "shape") apply(v); }, "Edit shape", event.type === "change");
   };
-  $("obj-fill").addEventListener("input", shapeProp((v) => { v.fill = input("obj-fill").value; }));
-  $("obj-fill").addEventListener("change", shapeProp((v) => { v.fill = input("obj-fill").value; }));
+  $("obj-fill").addEventListener("input", shapeProp((v) => { v.fill = input("obj-fill").value; if (v.gradient) v.gradient.from = v.fill; }));
+  $("obj-fill").addEventListener("change", shapeProp((v) => { v.fill = input("obj-fill").value; if (v.gradient) v.gradient.from = v.fill; }));
   $("obj-stroke").addEventListener("input", shapeProp((v) => { v.stroke = input("obj-stroke").value; }));
   $("obj-stroke").addEventListener("change", shapeProp((v) => { v.stroke = input("obj-stroke").value; }));
   $("obj-filled").addEventListener("change", shapeProp((v) => { v.filled = input("obj-filled").checked; }));
   $("obj-shadow").addEventListener("change", shapeProp((v) => { v.shadow = input("obj-shadow").checked; }));
+  $("obj-gradient").addEventListener("change", shapeProp((v) => {
+    v.gradient = input("obj-gradient").checked
+      ? { angle: 0, from: v.fill, to: input("obj-gradient-to").value }
+      : undefined;
+  }));
+  $("obj-gradient-to").addEventListener("input", shapeProp((v) => {
+    if (v.gradient) v.gradient.to = input("obj-gradient-to").value;
+  }));
+  $("obj-gradient-to").addEventListener("change", shapeProp((v) => {
+    if (v.gradient) v.gradient.to = input("obj-gradient-to").value;
+  }));
   $("obj-stroke-width").addEventListener("change", shapeProp((v) => { v.strokeWidth = Math.max(0, Math.min(200, Number(input("obj-stroke-width").value) || 0)); }));
   $("obj-radius").addEventListener("change", shapeProp((v) => { v.radius = Math.max(0, Math.min(500, Number(input("obj-radius").value) || 0)); }));
   const geometryProp = (apply: (v: VectorObject) => void) => () => {
@@ -2883,7 +3236,10 @@ function initialize(): void {
   };
   $("obj-x").addEventListener("change", geometryProp((v) => { v.x = Number(input("obj-x").value) || 0; }));
   $("obj-y").addEventListener("change", geometryProp((v) => { v.y = Number(input("obj-y").value) || 0; }));
-  $("obj-width").addEventListener("change", geometryProp((v) => { if (v.kind === "shape") v.width = Math.max(1, Number(input("obj-width").value) || v.width); }));
+  $("obj-width").addEventListener("change", geometryProp((v) => {
+    if (v.kind === "shape") v.width = Math.max(1, Number(input("obj-width").value) || v.width);
+    else v.boxWidth = Math.max(0, Number(input("obj-width").value) || 0);
+  }));
   $("obj-height").addEventListener("change", geometryProp((v) => { if (v.kind === "shape") v.height = Math.max(1, Number(input("obj-height").value) || v.height); }));
   $("obj-angle").addEventListener("input", () => {
     mutateActiveVector((v) => { v.angle = Number(input("obj-angle").value) || 0; }, "Rotate object", false);
