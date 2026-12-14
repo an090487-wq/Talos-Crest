@@ -53,6 +53,9 @@ const {
   rgbToHsl,
   snapPoint,
   starPoints,
+  POSTER_PRESETS,
+  alignRectInCanvas,
+  rotatedBounds,
 } = canvasModule.exports;
 
 const {
@@ -622,4 +625,46 @@ test("enhance clarity sharpens a soft step edge and is identity at zero", () => 
   };
   assert.ok(edgeEnergy(enhanced) > edgeEnergy(soft) * 1.1, "enhancement should steepen the edge");
   assert.equal(enhanced.data[3], 255);
+});
+
+test("poster presets cover print and slide sizes within document limits", () => {
+  const byId = Object.fromEntries(POSTER_PRESETS.map((p) => [p.id, p]));
+  assert.deepEqual([byId["a4-portrait"].width, byId["a4-portrait"].height], [2480, 3508]);
+  assert.deepEqual([byId["slide-16x9"].width, byId["slide-16x9"].height], [1920, 1080]);
+  for (const preset of POSTER_PRESETS) {
+    assert.ok(isValidDocumentSize(preset), `${preset.id} must be a valid document size`);
+  }
+});
+
+test("alignment moves rects to canvas edges and centers", () => {
+  const rect = { x: 50, y: 40, width: 100, height: 60 };
+  assert.deepEqual(alignRectInCanvas(rect, 400, 300, "left"), { x: 0, y: 40 });
+  assert.deepEqual(alignRectInCanvas(rect, 400, 300, "right"), { x: 300, y: 40 });
+  assert.deepEqual(alignRectInCanvas(rect, 400, 300, "center"), { x: 150, y: 40 });
+  assert.deepEqual(alignRectInCanvas(rect, 400, 300, "top"), { x: 50, y: 0 });
+  assert.deepEqual(alignRectInCanvas(rect, 400, 300, "middle"), { x: 50, y: 120 });
+  assert.deepEqual(alignRectInCanvas(rect, 400, 300, "bottom"), { x: 50, y: 240 });
+});
+
+test("rotated bounds swap at 90 degrees and match at 0", () => {
+  assert.deepEqual(rotatedBounds(100, 40, 0), { width: 100, height: 40 });
+  const quarter = rotatedBounds(100, 40, 90);
+  assert.ok(Math.abs(quarter.width - 40) < 1e-9 && Math.abs(quarter.height - 100) < 1e-9);
+  const diagonal = rotatedBounds(100, 100, 45);
+  assert.ok(Math.abs(diagonal.width - 141.42) < 0.01);
+});
+
+test("canvas keyboard shortcuts handle Ctrl combos before the surface gate", () => {
+  const ui = readFileSync(resolve(appDir, "src/canvas/canvas-ui.ts"), "utf8");
+  const ctrlIndex = ui.indexOf("event.ctrlKey || event.metaKey");
+  const surfaceIndex = ui.indexOf("if (!onCanvasSurfaceArea) return;");
+  assert.ok(ctrlIndex > 0 && surfaceIndex > ctrlIndex, "Ctrl handling must precede the surface gate");
+  assert.match(ui, /vectorDrag/);
+  assert.match(ui, /addVectorLayer/);
+});
+
+test("canvas snapshots preserve editable vector objects", () => {
+  const ui = readFileSync(resolve(appDir, "src/canvas/canvas-ui.ts"), "utf8");
+  assert.match(ui, /vector: cloneVector\(layer\.vector\)/);
+  assert.match(ui, /function renderVectorLayer/);
 });

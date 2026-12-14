@@ -1880,6 +1880,7 @@
         <strong>TALOS CANVAS</strong>
         <span id="canvas-file">No image open</span>
         <span class="spacer"></span>
+        <button id="canvas-new" type="button" class="mini" title="New poster or slide document">New…</button>
         <button id="canvas-open" type="button" class="mini" title="Open image (Ctrl+O)">Open image…</button>
         <button id="canvas-full-res" type="button" class="mini hidden" title="Reopen this image at full resolution">Full size</button>
         <button id="canvas-undo" type="button" class="mini" disabled title="Undo (Ctrl+Z)">Undo</button>
@@ -1939,7 +1940,7 @@
               <span class="canvas-handle" data-handle="sw"></span>
               <span class="canvas-handle" data-handle="w"></span>
             </div>
-            <input id="canvas-text-input" type="text" aria-label="Text to draw" placeholder="Type and press Enter" />
+            <textarea id="canvas-text-input" rows="3" aria-label="Text to draw" placeholder="Type text, Ctrl+Enter to place"></textarea>
           </div>
         </div>
         <aside id="canvas-inspector" aria-label="Canvas properties">
@@ -1950,8 +1951,46 @@
               <button id="canvas-add-layer" type="button" class="mini">Add layer</button>
               <button id="canvas-layer-up" type="button" class="mini" title="Move layer up">↑</button>
               <button id="canvas-layer-down" type="button" class="mini" title="Move layer down">↓</button>
+              <button id="canvas-duplicate-layer" type="button" class="mini" title="Duplicate the active layer">Duplicate</button>
               <button id="canvas-delete-layer" type="button" class="mini">Delete layer</button>
             </div>
+          </section>
+          <section class="canvas-section" id="canvas-object-section">
+            <header><h3>Object</h3><span id="canvas-object-kind" class="muted">Raster layer</span></header>
+            <div id="canvas-object-text" class="hidden">
+              <label>Text <textarea id="obj-text" rows="3" aria-label="Text content"></textarea></label>
+              <label>Align <select id="obj-text-align" aria-label="Text alignment"><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></label>
+            </div>
+            <div id="canvas-object-shape" class="hidden">
+              <label>Fill <input id="obj-fill" type="color" aria-label="Shape fill color" /></label>
+              <label>Stroke <input id="obj-stroke" type="color" aria-label="Shape stroke color" /></label>
+              <label class="canvas-two-col">Filled <input id="obj-filled" type="checkbox" /></label>
+              <label>Stroke width <input id="obj-stroke-width" type="number" min="0" max="200" step="1" aria-label="Stroke width" /></label>
+              <label>Corner radius <input id="obj-radius" type="number" min="0" max="500" step="1" aria-label="Corner radius" /></label>
+              <label class="canvas-two-col">Shadow <input id="obj-shadow" type="checkbox" /></label>
+            </div>
+            <div id="canvas-object-common" class="hidden">
+              <label>Color <input id="obj-color" type="color" aria-label="Text color" /></label>
+              <label>Font size <input id="obj-font-size" type="number" min="6" max="2000" step="1" aria-label="Font size" /></label>
+              <label>Font <select id="obj-font-family" aria-label="Font family"><option value="sans">Sans</option><option value="serif">Serif</option><option value="mono">Mono</option><option value="display">Display</option></select></label>
+              <label>Weight <select id="obj-font-weight" aria-label="Font weight"><option value="400">Regular</option><option value="600">Semibold</option><option value="700">Bold</option><option value="800">Extra bold</option></select></label>
+            </div>
+            <div id="canvas-object-geometry" class="hidden">
+              <label>X <input id="obj-x" type="number" step="1" aria-label="Object X position" /></label>
+              <label>Y <input id="obj-y" type="number" step="1" aria-label="Object Y position" /></label>
+              <label>Width <input id="obj-width" type="number" min="1" step="1" aria-label="Object width" /></label>
+              <label>Height <input id="obj-height" type="number" min="1" step="1" aria-label="Object height" /></label>
+              <label>Rotation <input id="obj-angle" type="range" min="-180" max="180" step="1" aria-label="Object rotation" /></label>
+              <div class="canvas-section-actions" role="group" aria-label="Align object to canvas">
+                <button id="obj-align-left" type="button" class="mini" title="Align left">◀</button>
+                <button id="obj-align-center" type="button" class="mini" title="Align center">↔</button>
+                <button id="obj-align-right" type="button" class="mini" title="Align right">▶</button>
+                <button id="obj-align-top" type="button" class="mini" title="Align top">⬆</button>
+                <button id="obj-align-middle" type="button" class="mini" title="Align middle">↕</button>
+                <button id="obj-align-bottom" type="button" class="mini" title="Align bottom">⬇</button>
+              </div>
+            </div>
+            <p class="muted" id="canvas-object-none">Select a text or shape object layer to edit it. Drag objects on the canvas to move them.</p>
           </section>
           <section class="canvas-section">
             <header><h3>Image</h3></header>
@@ -2053,7 +2092,9 @@
             <label>Size <input id="canvas-brush-size" type="number" min="1" max="200" value="8" aria-label="Brush size" /></label>
             <label>Opacity % <input id="canvas-opacity" type="number" min="1" max="100" value="100" aria-label="Brush opacity" /></label>
             <label>Fill tolerance <input id="canvas-fill-tolerance" type="number" min="0" max="255" value="32" aria-label="Paint bucket tolerance" /></label>
-            <label>Font <input id="canvas-font-size" type="number" min="6" max="200" value="20" aria-label="Text font size" /></label>
+            <label>Font <input id="canvas-font-size" type="number" min="6" max="2000" value="20" aria-label="Text font size" /></label>
+            <label>Typeface <select id="canvas-font-family" aria-label="Text typeface"><option value="sans">Sans</option><option value="serif">Serif</option><option value="mono">Mono</option><option value="display">Display</option></select></label>
+            <label>Weight <select id="canvas-font-weight" aria-label="Text weight"><option value="400">Regular</option><option value="600">Semibold</option><option value="700">Bold</option><option value="800">Extra bold</option></select></label>
             <label class="canvas-two-col">Fill shapes <input id="canvas-shape-filled" type="checkbox" /></label>
             <label>Polygon sides <input id="canvas-shape-sides" type="number" min="3" max="24" value="6" aria-label="Polygon sides" /></label>
             <button id="canvas-reset-callouts" type="button" class="mini">Reset callout numbers</button>
@@ -2120,6 +2161,31 @@
         <span id="canvas-message" role="status"></span>
       </div>
     </div>
+    <dialog id="canvas-new-dialog" class="workspace-dialog" aria-label="New poster or slide">
+      <header><strong>New poster / slide</strong><span class="spacer"></span><button id="canvas-new-close" class="mini" aria-label="Close new document dialog">×</button></header>
+      <div class="canvas-export-grid">
+        <label style="grid-column: 1 / -1;">Size
+          <select id="canvas-new-preset" aria-label="Document size preset"></select>
+        </label>
+        <label>Width <input id="canvas-new-width" type="number" min="16" max="12000" step="1" aria-label="Document width" /></label>
+        <label>Height <input id="canvas-new-height" type="number" min="16" max="12000" step="1" aria-label="Document height" /></label>
+        <label style="grid-column: 1 / -1;">Start from
+          <select id="canvas-new-template" aria-label="Starter template">
+            <option value="blank">Blank</option>
+            <option value="event">Event poster</option>
+            <option value="slide">Slide title</option>
+            <option value="quote">Quote card</option>
+          </select>
+        </label>
+        <label>Background <input id="canvas-new-bg" type="color" value="#14213d" aria-label="Background color" /></label>
+      </div>
+      <p class="settings-note">Print presets are sized at 300 DPI. Everything stays editable after creation — use Undo to go back.</p>
+      <div class="workspace-dialog-actions">
+        <button id="canvas-new-cancel" type="button">Cancel</button>
+        <span class="spacer"></span>
+        <button id="canvas-new-create" class="accent" type="button">Create</button>
+      </div>
+    </dialog>
     <dialog id="canvas-export-dialog" class="workspace-dialog" aria-label="Export image">
       <header><strong>Export image</strong><span class="spacer"></span><button id="canvas-export-close" class="mini" aria-label="Close export dialog">×</button></header>
       <div class="workspace-dialog-status">Exports stay on this device. The original file is never replaced without confirmation.</div>

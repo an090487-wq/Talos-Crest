@@ -8,12 +8,12 @@ import { getWindowValue, removeWindowValue, setWindowValue } from "../window-sta
 import { askText } from "../ui/dialogs";
 import {
   ASSET_PRESETS, BLEND_MODES, BoundedHistory, DEFAULT_MAX_PIXELS, DEFAULT_PREVIEW_PIXELS, EXPORT_PRESETS,
-  MAX_DOCUMENT_PIXELS, adjustCropRect, arrowHeadPoints, brushBounds, clampRect,
+  MAX_DOCUMENT_PIXELS, POSTER_PRESETS, adjustCropRect, alignRectInCanvas, arrowHeadPoints, brushBounds, clampRect,
   constrainSquare, estimateRgbaBytes, exportExtensionForMime, exportPathWithScale, fitWithin, hexToRgb,
   historyOptionsForBytes,
   isValidDocumentSize, lineEndpoints, measureBetween, nextLayerName, normalizeBlendMode, normalizeColor, normalizeExportPath,
-  normalizeOpacity, regularPolygonPoints, reorderLayers, resizeDimensions, rgbToHex, rgbToHsl,
-  snapPoint, starPoints, unionRect, type BlendMode, type CropHandle, type Point, type Rect, type Size,
+  normalizeOpacity, regularPolygonPoints, reorderLayers, resizeDimensions, rgbToHex, rgbToHsl, rotatedBounds,
+  snapPoint, starPoints, unionRect, type AlignMode, type BlendMode, type CropHandle, type Point, type Rect, type Size,
 } from "./image-core";
 import {
   applyFilter, applyGrading, BLUR_CSS, boxBlurPixels, cleanupLogoPixels, computeHistogram, cropWithPaddingPixels,
@@ -43,6 +43,41 @@ interface DecodedImage {
   downsampled: boolean;
 }
 
+type VectorShapeKind = "rect" | "ellipse" | "triangle" | "star" | "polygon";
+
+interface VectorText {
+  kind: "text";
+  text: string;
+  x: number;
+  y: number;
+  fontSize: number;
+  fontFamily: string;
+  fontWeight: string;
+  align: "left" | "center" | "right";
+  color: string;
+  lineHeight: number;
+  angle: number;
+}
+
+interface VectorShape {
+  kind: "shape";
+  shape: VectorShapeKind;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  filled: boolean;
+  fill: string;
+  stroke: string;
+  strokeWidth: number;
+  radius: number;
+  shadow: boolean;
+  sides: number;
+  angle: number;
+}
+
+type VectorObject = VectorText | VectorShape;
+
 interface Layer {
   id: string;
   name: string;
@@ -50,6 +85,8 @@ interface Layer {
   opacity: number;
   blendMode: BlendMode;
   canvas: HTMLCanvasElement;
+  /** Editable poster/slide object rendered into `canvas` (absent for raster layers). */
+  vector?: VectorObject;
 }
 
 interface Snapshot {
@@ -98,6 +135,9 @@ let fillColor = "#59c7d4";
 let brushSize = 8;
 let brushOpacity = 100;
 let fontSize = 20;
+let fontFamily = "Inter, system-ui, sans-serif";
+let fontWeight = "400";
+let vectorDrag: { layerId: string; start: Point; originX: number; originY: number; moved: boolean } | null = null;
 let shapeFilled = false;
 let shapeSides = 6;
 let selection: Rect | null = null;
@@ -202,6 +242,10 @@ function snapshotBytes(snapshot: Snapshot): number {
   return snapshot.layers.reduce((sum, layer) => sum + estimateRgbaBytes(layer.canvas.width, layer.canvas.height), 0);
 }
 
+function cloneVector(vector: VectorObject | undefined): VectorObject | undefined {
+  return vector ? { ...vector } : undefined;
+}
+
 function capture(): Snapshot {
   return {
     width,
@@ -209,7 +253,7 @@ function capture(): Snapshot {
     activeIndex,
     layers: layers.map((layer) => ({
       id: layer.id, name: layer.name, visible: layer.visible, opacity: layer.opacity,
-      blendMode: layer.blendMode, canvas: cloneCanvas(layer.canvas),
+      blendMode: layer.blendMode, canvas: cloneCanvas(layer.canvas), vector: cloneVector(layer.vector),
     })),
   };
 }
@@ -218,7 +262,9 @@ function restore(snapshot: Snapshot): void {
   const dimensionsChanged = snapshot.width !== width || snapshot.height !== height;
   width = snapshot.width;
   height = snapshot.height;
-  layers = snapshot.layers.map((layer) => ({ ...layer, canvas: cloneCanvas(layer.canvas) }));
+  layers = snapshot.layers.map((layer) => ({
+    ...layer, canvas: cloneCanvas(layer.canvas), vector: cloneVector(layer.vector),
+  }));
   activeIndex = Math.max(0, Math.min(snapshot.activeIndex, layers.length - 1));
   // Selection coordinates are document pixels, so they cannot survive a resize.
   if (dimensionsChanged) {
@@ -394,6 +440,155 @@ async function renameLayer(layer: Layer): Promise<void> {
   renderLayers();
 }
 
+function familyKeyFor(value: string): string {
+  for (const [key, stack] of Object.entries(FONT_FAMILIES)) {
+    if (stack === value) return key;
+  }
+  return "sans";
+}
+
+function syncObjectInspector(): void {
+  const layer = layers[activeIndex];
+  const v = layer?.vector;
+  const section = $("canvas-object-section");
+  if (!section) return;
+  $("canvas-object-kind").textContent = v
+    ? v.kind === "text" ? "Text object" : `${v.shape[0].toUpperCase()}${v.shape.slice(1)} object`
+    : "Raster layer";
+  $("canvas-object-none").classList.toggle("hidden", Boolean(v));
+  $("canvas-object-text").classList.toggle("hidden", v?.kind !== "text");
+  $("canvas-object-shape").classList.toggle("hidden", v?.kind !== "shape");
+  $("canvas-object-common").classList.toggle("hidden", v?.kind !== "text");
+  $("canvas-object-geometry").classList.toggle("hidden", !v);
+  if (!v) return;
+  const bounds = vectorBounds(v);
+  (input("obj-x")).value = String(Math.round(v.x));
+  (input("obj-y")).value = String(Math.round(v.y));
+  (input("obj-width")).value = String(Math.round(bounds.width));
+  (input("obj-height")).value = String(Math.round(bounds.height));
+  (input("obj-angle")).value = String(Math.round(v.angle));
+  const widthInput = input("obj-width") as HTMLInputElement;
+  const heightInput = input("obj-height") as HTMLInputElement;
+  widthInput.disabled = v.kind === "text";
+  heightInput.disabled = v.kind === "text";
+  if (v.kind === "text") {
+    const textEl = $("obj-text") as HTMLTextAreaElement;
+    if (document.activeElement !== textEl) textEl.value = v.text;
+    (select("obj-text-align")).value = v.align;
+    (input("obj-color")).value = normalizeColor(v.color, "#59c7d4");
+    (input("obj-font-size")).value = String(Math.round(v.fontSize));
+    (select("obj-font-family")).value = familyKeyFor(v.fontFamily);
+    (select("obj-font-weight")).value = v.fontWeight;
+  } else {
+    (input("obj-fill")).value = normalizeColor(v.fill, "#59c7d4");
+    (input("obj-stroke")).value = normalizeColor(v.stroke, "#59c7d4");
+    (input("obj-filled")).checked = v.filled;
+    (input("obj-stroke-width")).value = String(Math.round(v.strokeWidth));
+    (input("obj-radius")).value = String(Math.round(v.radius));
+    (input("obj-shadow")).checked = v.shadow;
+  }
+}
+
+function mutateActiveVector(mutate: (v: VectorObject) => void, label: string, commit: boolean): void {
+  const layer = activeLayer();
+  if (!layer?.vector) return;
+  mutate(layer.vector);
+  renderVectorLayer(layer);
+  invalidateDocument();
+  if (commit) {
+    pushHistory(label);
+    renderLayers();
+  }
+  composite();
+}
+
+function duplicateActiveLayer(): void {
+  const source = layers[activeIndex];
+  if (!source) return;
+  const copy: Layer = {
+    id: String(nextLayerId++),
+    name: `${source.name} copy`,
+    visible: source.visible,
+    opacity: source.opacity,
+    blendMode: source.blendMode,
+    canvas: cloneCanvas(source.canvas),
+    vector: cloneVector(source.vector),
+  };
+  if (copy.vector) {
+    copy.vector.x += 16;
+    copy.vector.y += 16;
+    renderVectorLayer(copy);
+  }
+  layers.splice(activeIndex + 1, 0, copy);
+  activeIndex += 1;
+  invalidateDocument();
+  pushHistory("Duplicate layer");
+  renderAll();
+  status(`Duplicated ${source.name}.`);
+}
+
+function alignActiveVector(mode: AlignMode): void {
+  const layer = activeLayer();
+  if (!layer?.vector) return;
+  const bounds = vectorBounds(layer.vector);
+  const pos = alignRectInCanvas(bounds, width, height, mode);
+  layer.vector.x += pos.x - bounds.x;
+  layer.vector.y += pos.y - bounds.y;
+  renderVectorLayer(layer);
+  invalidateDocument();
+  pushHistory("Align object");
+  renderAll();
+}
+
+function createBlankDocument(docWidth: number, docHeight: number, background: string): void {
+  width = docWidth;
+  height = docHeight;
+  const canvas = createLayerCanvas(width, height);
+  const ctx = context2d(canvas);
+  ctx.fillStyle = normalizeColor(background, "#14213d");
+  ctx.fillRect(0, 0, width, height);
+  layers = [{ id: String(nextLayerId++), name: "Background", visible: true, opacity: 1, blendMode: "source-over" as BlendMode, canvas }];
+  activeIndex = 0;
+  sourcePath = null;
+  svgSource = null;
+  clearTransientState();
+  history = createHistory(capture());
+  resizeSurface();
+  fitZoom();
+  renderAll();
+}
+
+function applyPosterTemplate(template: string, background: string): void {
+  const dark = "#14213d";
+  const accent = "#fca311";
+  const addShape = (shape: VectorShapeKind, x: number, y: number, w: number, h: number, fill: string, filled = true, name = "Shape") => {
+    addVectorLayer({
+      kind: "shape", shape, x, y, width: w, height: h, filled,
+      fill, stroke: fill, strokeWidth: 0, radius: 0, shadow: false, sides: 6, angle: 0,
+    }, name);
+  };
+  const addText = (text: string, x: number, y: number, fontSize: number, color: string, align: VectorText["align"], family: string, weight: string, name: string) => {
+    addVectorLayer({
+      kind: "text", text, x, y, fontSize, fontFamily: FONT_FAMILIES[family] ?? FONT_FAMILIES.sans,
+      fontWeight: weight, align, color, lineHeight: 1.15, angle: 0,
+    }, name);
+  };
+  if (template === "event") {
+    addShape("rect", 0, height * 0.82, width, height * 0.18, accent, true, "Bottom band");
+    addText("YOUR EVENT\nTITLE", width / 2, height * 0.26, Math.round(width * 0.07), "#ffffff", "center", "display", "800", "Title");
+    addText("Saturday · Community Hall", width / 2, height * 0.52, Math.round(width * 0.032), "#dbe4ff", "center", "sans", "400", "Subtitle");
+    addText("Free entry — bring a friend", width / 2, height * 0.885, Math.round(width * 0.03), dark, "center", "sans", "700", "Footer");
+  } else if (template === "slide") {
+    addShape("rect", 0, 0, Math.max(8, width * 0.035), height, "#2563eb", true, "Accent bar");
+    addText("Presentation title", width * 0.09, height * 0.36, Math.round(width * 0.052), "#111827", "left", "sans", "800", "Title");
+    addText("Add your subtitle here", width * 0.09, height * 0.52, Math.round(width * 0.024), "#4b5563", "left", "sans", "400", "Subtitle");
+  } else if (template === "quote") {
+    addText("“Design is intelligence made visible.”", width / 2, height * 0.38, Math.round(width * 0.042), "#292524", "center", "serif", "400", "Quote");
+    addText("— ALINA WHEELER", width / 2, height * 0.62, Math.round(width * 0.022), "#92400e", "center", "sans", "700", "Attribution");
+  }
+  void background;
+}
+
 function renderLayers(): void {
   const list = $("canvas-layers");
   list.replaceChildren();
@@ -477,6 +672,7 @@ function renderLayers(): void {
   const count = `${layers.length} layer${layers.length === 1 ? "" : "s"}`;
   $("canvas-layer-count").textContent = count;
   $("canvas-layer-count-panel").textContent = count;
+  syncObjectInspector();
 }
 
 function renderAll(): void {
@@ -1058,6 +1254,12 @@ function hideTextInput(): void {
   const textInput = input("canvas-text-input");
   textInput.style.display = "none";
   textInput.value = "";
+  // A hidden-but-focused textarea swallows Ctrl+Z (native field undo on
+  // an invisible field), so Canvas undo appeared to do nothing after
+  // typing text. Blur explicitly (the blur-commit guard sees the input
+  // already hidden) and return focus to the canvas container.
+  if (document.activeElement === textInput) textInput.blur();
+  if (canvasVisible()) $("canvas").focus();
 }
 
 function clearTransientState(): void {
@@ -1288,6 +1490,128 @@ function strokeStyleColor(): string {
   return normalizeColor(color);
 }
 
+const FONT_FAMILIES: Record<string, string> = {
+  sans: "Inter, system-ui, sans-serif",
+  serif: "Georgia, 'Liberation Serif', 'Times New Roman', serif",
+  mono: "ui-monospace, 'Liberation Mono', Consolas, monospace",
+  display: "'Arial Black', Inter, system-ui, sans-serif",
+};
+
+function textFont(v: VectorText): string {
+  return `${v.fontWeight} ${v.fontSize}px ${v.fontFamily}`;
+}
+
+let measureCanvas: HTMLCanvasElement | null = null;
+function measureCtx(): CanvasRenderingContext2D | null {
+  measureCanvas ??= document.createElement("canvas");
+  return measureCanvas.getContext("2d");
+}
+
+/** Axis-aligned bounds of a vector object in document pixels. */
+function vectorBounds(vector: VectorObject): Rect {
+  if (vector.kind === "shape") {
+    const rotated = rotatedBounds(vector.width, vector.height, vector.angle);
+    const cx = vector.x + vector.width / 2;
+    const cy = vector.y + vector.height / 2;
+    return { x: cx - rotated.width / 2, y: cy - rotated.height / 2, width: rotated.width, height: rotated.height };
+  }
+  const ctx = measureCtx();
+  ctx?.save();
+  if (ctx) ctx.font = textFont(vector);
+  const lines = vector.text.split("\n");
+  let widest = 0;
+  for (const line of lines) widest = Math.max(widest, ctx?.measureText(line).width ?? 0);
+  ctx?.restore();
+  const h = Math.max(1, lines.length) * vector.fontSize * vector.lineHeight;
+  const rotated = rotatedBounds(widest, h, vector.angle);
+  const anchorX = vector.align === "center" ? vector.x - widest / 2 : vector.align === "right" ? vector.x - widest : vector.x;
+  const cx = anchorX + widest / 2;
+  return { x: cx - rotated.width / 2, y: vector.y - (rotated.height - h) / 2, width: rotated.width, height: rotated.height };
+}
+
+function traceVectorShape(ctx: CanvasRenderingContext2D, v: VectorShape): void {
+  const w = v.width;
+  const h = v.height;
+  ctx.beginPath();
+  if (v.shape === "rect") {
+    const r = Math.max(0, Math.min(v.radius, Math.min(w, h) / 2));
+    if (r > 0 && typeof ctx.roundRect === "function") ctx.roundRect(-w / 2, -h / 2, w, h, r);
+    else ctx.rect(-w / 2, -h / 2, w, h);
+  } else if (v.shape === "ellipse") {
+    ctx.ellipse(0, 0, w / 2, h / 2, 0, 0, Math.PI * 2);
+  } else {
+    const radius = Math.min(w, h) / 2;
+    const points = v.shape === "triangle"
+      ? regularPolygonPoints({ x: 0, y: 0 }, radius, 3)
+      : v.shape === "star"
+        ? starPoints({ x: 0, y: 0 }, radius, radius * 0.45, 5)
+        : regularPolygonPoints({ x: 0, y: 0 }, radius, v.sides);
+    ctx.moveTo(points[0].x, points[0].y);
+    for (const point of points.slice(1)) ctx.lineTo(point.x, point.y);
+    ctx.closePath();
+  }
+  if (v.filled) ctx.fill();
+  if (v.strokeWidth > 0) ctx.stroke();
+}
+
+/** Re-renders a vector layer's canvas from its editable object. */
+function renderVectorLayer(layer: Layer): void {
+  const v = layer.vector;
+  const ctx = layer.canvas.getContext("2d");
+  if (!v || !ctx) return;
+  ctx.clearRect(0, 0, layer.canvas.width, layer.canvas.height);
+  ctx.save();
+  if (v.kind === "shape") {
+    const cx = v.x + v.width / 2;
+    const cy = v.y + v.height / 2;
+    ctx.translate(cx, cy);
+    ctx.rotate((v.angle * Math.PI) / 180);
+    ctx.fillStyle = normalizeColor(v.fill, "#59c7d4");
+    ctx.strokeStyle = normalizeColor(v.stroke, "#59c7d4");
+    ctx.lineWidth = Math.max(0, v.strokeWidth);
+    ctx.lineJoin = "round";
+    if (v.shadow) {
+      ctx.shadowColor = "rgba(0, 0, 0, 0.35)";
+      ctx.shadowBlur = Math.max(4, Math.min(v.width, v.height) * 0.06);
+      ctx.shadowOffsetY = Math.max(2, Math.min(v.width, v.height) * 0.03);
+    }
+    traceVectorShape(ctx, v);
+  } else {
+    ctx.translate(v.x, v.y);
+    ctx.rotate((v.angle * Math.PI) / 180);
+    ctx.font = textFont(v);
+    ctx.fillStyle = normalizeColor(v.color, "#59c7d4");
+    ctx.textAlign = v.align;
+    ctx.textBaseline = "top";
+    const step = v.fontSize * v.lineHeight;
+    v.text.split("\n").forEach((line, index) => {
+      ctx.fillText(line, 0, index * step);
+    });
+  }
+  ctx.restore();
+}
+
+function addVectorLayer(vector: VectorObject, name: string): Layer {
+  const layer: Layer = {
+    id: String(nextLayerId++), name, visible: true, opacity: 1,
+    blendMode: "source-over" as BlendMode, canvas: createLayerCanvas(width, height), vector,
+  };
+  renderVectorLayer(layer);
+  layers.push(layer);
+  activeIndex = layers.length - 1;
+  return layer;
+}
+
+function vectorLayerAt(point: Point): number {
+  for (let index = layers.length - 1; index >= 0; index--) {
+    const layer = layers[index];
+    if (!layer.visible || !layer.vector) continue;
+    const b = vectorBounds(layer.vector);
+    if (point.x >= b.x && point.x <= b.x + b.width && point.y >= b.y && point.y <= b.y + b.height) return index;
+  }
+  return -1;
+}
+
 function traceShape(ctx: CanvasRenderingContext2D, activeTool: Tool, from: Point, to: Point, shift: boolean): void {
   const filled = activeTool === "highlight"
     || (shapeFilled && activeTool !== "line" && activeTool !== "arrow" && activeTool !== "measure");
@@ -1395,6 +1719,30 @@ function commitShape(): void {
     ctx.textBaseline = "middle";
     ctx.fillText(String(calloutNumber++), dragStart.x, dragStart.y + 1);
     ctx.globalAlpha = 1;
+    clearPreview();
+    return;
+  }
+  if (dragTool === "rect" || dragTool === "ellipse" || dragTool === "triangle"
+    || dragTool === "star" || dragTool === "polygon") {
+    const target = eventShift ? constrainSquare(dragStart, dragCurrent) : dragCurrent;
+    const vector: VectorShape = {
+      kind: "shape",
+      shape: dragTool,
+      x: Math.min(dragStart.x, target.x),
+      y: Math.min(dragStart.y, target.y),
+      width: Math.max(1, Math.abs(target.x - dragStart.x)),
+      height: Math.max(1, Math.abs(target.y - dragStart.y)),
+      filled: shapeFilled,
+      fill: normalizeColor(fillColor, strokeStyleColor()),
+      stroke: strokeStyleColor(),
+      strokeWidth: Math.max(1, brushSize / 3),
+      radius: 0,
+      shadow: false,
+      sides: shapeSides,
+      angle: 0,
+    };
+    const label = dragTool[0].toUpperCase() + dragTool.slice(1);
+    addVectorLayer(vector, `${label} ${nextLayerId}`);
     clearPreview();
     return;
   }
@@ -1699,6 +2047,9 @@ function startText(point: Point): void {
   textInput.style.left = `${point.x * sx}px`;
   textInput.style.top = `${point.y * sy}px`;
   textInput.style.fontSize = `${Math.max(8, fontSize * sy)}px`;
+  textInput.style.fontFamily = fontFamily;
+  textInput.style.fontWeight = fontWeight;
+  textInput.style.width = `${Math.max(180, width * sx - point.x * sx)}px`;
   textInput.dataset.x = String(point.x);
   textInput.dataset.y = String(point.y);
   textInput.value = "";
@@ -1708,22 +2059,27 @@ function startText(point: Point): void {
 function commitText(): void {
   const textInput = input("canvas-text-input");
   if (textInput.style.display === "none" || !textInput.value.trim()) return;
-  const layer = activeLayer();
-  if (layer) {
-    const ctx = layer.canvas.getContext("2d");
-    if (ctx) {
-      ctx.fillStyle = strokeStyleColor();
-      ctx.globalAlpha = brushOpacity / 100;
-      ctx.font = `${fontSize}px Inter, system-ui, sans-serif`;
-      ctx.textBaseline = "top";
-      ctx.fillText(textInput.value, Number(textInput.dataset.x), Number(textInput.dataset.y));
-      ctx.globalAlpha = 1;
-    }
-    invalidateDocument();
-    pushHistory("Add text");
-    composite();
-  }
+  const text = textInput.value.replace(/\s+$/g, "");
+  const vector: VectorText = {
+    kind: "text",
+    text,
+    x: Number(textInput.dataset.x) || 0,
+    y: Number(textInput.dataset.y) || 0,
+    fontSize,
+    fontFamily,
+    fontWeight,
+    align: "left",
+    color: strokeStyleColor(),
+    lineHeight: 1.2,
+    angle: 0,
+  };
+  const firstLine = text.split("\n")[0].trim();
+  addVectorLayer(vector, firstLine ? `Text · ${firstLine.slice(0, 24)}` : "Text");
   hideTextInput();
+  invalidateDocument();
+  pushHistory("Add text");
+  renderAll();
+  status("Text layer added. Edit it in the Object panel; drag it with the Select tool.");
 }
 
 function onPointerDown(event: PointerEvent): void {
@@ -1761,6 +2117,24 @@ function onPointerDown(event: PointerEvent): void {
     startText(point);
     return;
   }
+  if (tool === "select") {
+    const hit = vectorLayerAt(point);
+    if (hit >= 0) {
+      const layer = layers[hit];
+      activeIndex = hit;
+      vectorDrag = {
+        layerId: layer.id,
+        start: point,
+        originX: layer.vector!.x,
+        originY: layer.vector!.y,
+        moved: false,
+      };
+      surface().setPointerCapture(event.pointerId);
+      renderLayers();
+      status(`${layer.name} selected. Drag to move.`);
+      return;
+    }
+  }
   clearAdjustmentPreview();
   dragTool = tool;
   dragStart = point;
@@ -1780,6 +2154,21 @@ function onPointerDown(event: PointerEvent): void {
 
 function onPointerMove(event: PointerEvent): void {
   eventShift = event.shiftKey;
+  if (vectorDrag) {
+    const layer = layers.find((entry) => entry.id === vectorDrag!.layerId);
+    const point = canvasPoint(event);
+    if (layer?.vector) {
+      const dx = point.x - vectorDrag.start.x;
+      const dy = point.y - vectorDrag.start.y;
+      if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) vectorDrag.moved = true;
+      layer.vector.x = vectorDrag.originX + dx;
+      layer.vector.y = vectorDrag.originY + dy;
+      renderVectorLayer(layer);
+      invalidateDocument();
+      composite();
+    }
+    return;
+  }
   if (compareDragging) {
     updateCompareFromPointer(event);
     return;
@@ -1813,6 +2202,15 @@ function onPointerUp(event: PointerEvent): void {
   }
   if (panStart) {
     panStart = null;
+    return;
+  }
+  if (vectorDrag) {
+    if (vectorDrag.moved) {
+      invalidateDocument();
+      pushHistory("Move object");
+      composite();
+    }
+    vectorDrag = null;
     return;
   }
   if (!dragStart) return;
@@ -2215,7 +2613,11 @@ function restoreSettings(): void {
   const storedOpacity = Number(getWindowValue("talos.canvas.opacity"));
   if (Number.isFinite(storedOpacity)) brushOpacity = Math.max(1, Math.min(100, storedOpacity || 100));
   const storedFont = Number(getWindowValue("talos.canvas.font-size"));
-  if (Number.isFinite(storedFont) && storedFont > 0) fontSize = Math.min(200, storedFont);
+  if (Number.isFinite(storedFont) && storedFont > 0) fontSize = Math.min(2000, storedFont);
+  const storedFamily = getWindowValue("talos.canvas.font-family");
+  if (storedFamily && FONT_FAMILIES[storedFamily]) fontFamily = FONT_FAMILIES[storedFamily];
+  const storedWeight = getWindowValue("talos.canvas.font-weight");
+  if (storedWeight && ["400", "600", "700", "800"].includes(storedWeight)) fontWeight = storedWeight;
   const storedTool = getWindowValue("talos.canvas.tool");
   if (storedTool && CANVAS_TOOLS.includes(storedTool as Tool)) tool = storedTool as Tool;
   const storedSpacing = Number(getWindowValue("talos.canvas.grid-spacing"));
@@ -2248,6 +2650,8 @@ function restoreSettings(): void {
   input("canvas-brush-size").value = String(brushSize);
   input("canvas-opacity").value = String(brushOpacity);
   input("canvas-font-size").value = String(fontSize);
+  select("canvas-font-family").value = familyKeyFor(fontFamily);
+  select("canvas-font-weight").value = fontWeight;
   input("canvas-show-grid").checked = gridVisible;
   input("canvas-grid-spacing").value = String(gridSpacing);
   input("canvas-trim-threshold").value = String(trimThreshold);
@@ -2365,7 +2769,7 @@ function initialize(): void {
   });
 
   input("canvas-text-input").addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
       commitText();
     } else if (event.key === "Escape") {
@@ -2420,7 +2824,7 @@ function initialize(): void {
     setWindowValue("talos.canvas.opacity", String(brushOpacity));
   });
   input("canvas-font-size").addEventListener("change", () => {
-    fontSize = Math.max(6, Math.min(200, Number(input("canvas-font-size").value) || 20));
+    fontSize = Math.max(6, Math.min(2000, Number(input("canvas-font-size").value) || 20));
     input("canvas-font-size").value = String(fontSize);
     setWindowValue("talos.canvas.font-size", String(fontSize));
   });
@@ -2438,6 +2842,118 @@ function initialize(): void {
   $("canvas-extract-palette").addEventListener("click", () => void extractPalette());
 
   $("canvas-add-layer").addEventListener("click", addLayer);
+  $("canvas-duplicate-layer").addEventListener("click", duplicateActiveLayer);
+  // Object inspector wiring (editable text/shape layers).
+  $("obj-text").addEventListener("input", () => {
+    mutateActiveVector((v) => { if (v.kind === "text") v.text = ($("obj-text") as HTMLTextAreaElement).value; }, "Edit text", false);
+  });
+  $("obj-text").addEventListener("change", () => {
+    const layer = activeLayer();
+    if (layer?.vector?.kind === "text") {
+      layer.name = `Text · ${layer.vector.text.split("\n")[0].trim().slice(0, 24) || "Text"}`;
+      pushHistory("Edit text");
+      renderLayers();
+    }
+  });
+  const textProp = (apply: (v: VectorText) => void) => (event: Event) => {
+    const target = event.target as HTMLInputElement | HTMLSelectElement;
+    mutateActiveVector((v) => { if (v.kind === "text") apply(v); }, "Edit text", event.type === "change");
+    void target;
+  };
+  $("obj-text-align").addEventListener("change", textProp((v) => { v.align = (select("obj-text-align").value as VectorText["align"]) || "left"; }));
+  $("obj-color").addEventListener("input", textProp((v) => { v.color = input("obj-color").value; }));
+  $("obj-color").addEventListener("change", textProp((v) => { v.color = input("obj-color").value; }));
+  $("obj-font-size").addEventListener("change", textProp((v) => { v.fontSize = Math.max(6, Math.min(2000, Number(input("obj-font-size").value) || v.fontSize)); }));
+  $("obj-font-family").addEventListener("change", textProp((v) => { v.fontFamily = FONT_FAMILIES[select("obj-font-family").value] ?? FONT_FAMILIES.sans; }));
+  $("obj-font-weight").addEventListener("change", textProp((v) => { v.fontWeight = select("obj-font-weight").value || "400"; }));
+  const shapeProp = (apply: (v: VectorShape) => void) => (event: Event) => {
+    mutateActiveVector((v) => { if (v.kind === "shape") apply(v); }, "Edit shape", event.type === "change");
+  };
+  $("obj-fill").addEventListener("input", shapeProp((v) => { v.fill = input("obj-fill").value; }));
+  $("obj-fill").addEventListener("change", shapeProp((v) => { v.fill = input("obj-fill").value; }));
+  $("obj-stroke").addEventListener("input", shapeProp((v) => { v.stroke = input("obj-stroke").value; }));
+  $("obj-stroke").addEventListener("change", shapeProp((v) => { v.stroke = input("obj-stroke").value; }));
+  $("obj-filled").addEventListener("change", shapeProp((v) => { v.filled = input("obj-filled").checked; }));
+  $("obj-shadow").addEventListener("change", shapeProp((v) => { v.shadow = input("obj-shadow").checked; }));
+  $("obj-stroke-width").addEventListener("change", shapeProp((v) => { v.strokeWidth = Math.max(0, Math.min(200, Number(input("obj-stroke-width").value) || 0)); }));
+  $("obj-radius").addEventListener("change", shapeProp((v) => { v.radius = Math.max(0, Math.min(500, Number(input("obj-radius").value) || 0)); }));
+  const geometryProp = (apply: (v: VectorObject) => void) => () => {
+    mutateActiveVector(apply, "Move/resize object", true);
+    syncObjectInspector();
+  };
+  $("obj-x").addEventListener("change", geometryProp((v) => { v.x = Number(input("obj-x").value) || 0; }));
+  $("obj-y").addEventListener("change", geometryProp((v) => { v.y = Number(input("obj-y").value) || 0; }));
+  $("obj-width").addEventListener("change", geometryProp((v) => { if (v.kind === "shape") v.width = Math.max(1, Number(input("obj-width").value) || v.width); }));
+  $("obj-height").addEventListener("change", geometryProp((v) => { if (v.kind === "shape") v.height = Math.max(1, Number(input("obj-height").value) || v.height); }));
+  $("obj-angle").addEventListener("input", () => {
+    mutateActiveVector((v) => { v.angle = Number(input("obj-angle").value) || 0; }, "Rotate object", false);
+  });
+  $("obj-angle").addEventListener("change", () => {
+    const layer = activeLayer();
+    if (layer) pushHistory("Rotate object");
+    syncObjectInspector();
+  });
+  const alignModes: Record<string, AlignMode> = {
+    "obj-align-left": "left", "obj-align-center": "center", "obj-align-right": "right",
+    "obj-align-top": "top", "obj-align-middle": "middle", "obj-align-bottom": "bottom",
+  };
+  for (const [id, mode] of Object.entries(alignModes)) {
+    $(id).addEventListener("click", () => alignActiveVector(mode));
+  }
+  select("canvas-font-family").addEventListener("change", () => {
+    fontFamily = FONT_FAMILIES[select("canvas-font-family").value] ?? FONT_FAMILIES.sans;
+    setWindowValue("talos.canvas.font-family", select("canvas-font-family").value);
+  });
+  select("canvas-font-weight").addEventListener("change", () => {
+    fontWeight = select("canvas-font-weight").value || "400";
+    setWindowValue("talos.canvas.font-weight", fontWeight);
+  });
+  // New poster/slide document.
+  const newPresetSelect = select("canvas-new-preset");
+  if (!newPresetSelect.options.length) {
+    for (const preset of POSTER_PRESETS) {
+      const option = document.createElement("option");
+      option.value = preset.id;
+      option.textContent = preset.label;
+      newPresetSelect.appendChild(option);
+    }
+    const first = POSTER_PRESETS[0];
+    newPresetSelect.value = first.id;
+    input("canvas-new-width").value = String(first.width);
+    input("canvas-new-height").value = String(first.height);
+  }
+  newPresetSelect.addEventListener("change", () => {
+    const preset = POSTER_PRESETS.find((entry) => entry.id === newPresetSelect.value);
+    if (preset) {
+      input("canvas-new-width").value = String(preset.width);
+      input("canvas-new-height").value = String(preset.height);
+    }
+  });
+  $("canvas-new").addEventListener("click", () => {
+    showCanvas();
+    ($("canvas-new-dialog") as HTMLDialogElement).showModal();
+  });
+  $("canvas-new-close").addEventListener("click", () => ($("canvas-new-dialog") as HTMLDialogElement).close());
+  $("canvas-new-cancel").addEventListener("click", () => ($("canvas-new-dialog") as HTMLDialogElement).close());
+  $("canvas-new-create").addEventListener("click", () => {
+    const docW = Math.max(16, Math.min(12000, Math.round(Number(input("canvas-new-width").value) || 0)));
+    const docH = Math.max(16, Math.min(12000, Math.round(Number(input("canvas-new-height").value) || 0)));
+    if (!isValidDocumentSize({ width: docW, height: docH })) {
+      status("That document size exceeds the Canvas pixel limit. Reduce the width/height.");
+      return;
+    }
+    const bg = input("canvas-new-bg").value;
+    const template = select("canvas-new-template").value;
+    ($("canvas-new-dialog") as HTMLDialogElement).close();
+    createBlankDocument(docW, docH, template === "slide" ? "#f8f9fb" : template === "quote" ? "#f5efe4" : bg);
+    if (template !== "blank") {
+      applyPosterTemplate(template, bg);
+      pushHistory("New document template");
+      renderAll();
+    }
+    setWindowValue("talos.canvas.path", "");
+    status(`New ${docW}×${docH} document created. Export with Ctrl+E when ready.`);
+  });
   $("canvas-delete-layer").addEventListener("click", deleteLayer);
   $("canvas-layer-up").addEventListener("click", () => moveLayer(1));
   $("canvas-layer-down").addEventListener("click", () => moveLayer(-1));
@@ -2594,7 +3110,8 @@ function initialize(): void {
     const dialog = $("canvas-export-dialog") as HTMLDialogElement;
     const onCanvasSurfaceArea = onCanvasSurface(event.target);
     const target = event.target as HTMLElement | null;
-    const interactiveTarget = event.target === input("canvas-text-input")
+    const textInputEl = input("canvas-text-input");
+    const interactiveTarget = (event.target === textInputEl && textInputEl.style.display !== "none")
       || !!target?.isContentEditable
       || ["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(target?.tagName ?? "")
       || target?.closest("[role='button']") !== null;
@@ -2621,10 +3138,31 @@ function initialize(): void {
       applyCropSelection();
       return;
     }
+    eventShift = event.shiftKey;
+    // Ctrl/Meta combinations belong to Canvas whenever it is visible and
+    // focus is not in a text field — regardless of whether the event
+    // target is the drawing surface. Gating these on the surface let
+    // Ctrl+Z fall through to the editor (undo missed, stray characters).
+    if (event.ctrlKey || event.metaKey) {
+      const key = event.code;
+      let handled = true;
+      if (key === "KeyZ") event.shiftKey ? redo() : undo();
+      else if (key === "KeyY") redo();
+      else if (key === "KeyO") void openImageDialog().catch((error: unknown) => status(String(error)));
+      else if (key === "KeyE") openExportDialog();
+      else if (key === "Digit0") fitZoom();
+      else if (key === "Equal" || key === "NumpadAdd") setZoom(zoom * 1.25);
+      else if (key === "Minus" || key === "NumpadSubtract") setZoom(zoom / 1.25);
+      else handled = false;
+      if (handled) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
     if (!onCanvasSurfaceArea) return;
 
-    eventShift = event.shiftKey;
-    if (!event.ctrlKey && !event.metaKey && !event.altKey) {
+    if (!event.altKey) {
       const toolByCode: Record<string, Tool> = {
         KeyV: "select", KeyC: "crop", KeyH: "pan", KeyZ: "zoom", KeyB: "brush", KeyX: "eraser",
         KeyL: "line", KeyR: "rect", KeyO: "ellipse", KeyA: "arrow", KeyN: "triangle", KeyT: "text",
@@ -2648,21 +3186,6 @@ function initialize(): void {
         event.stopPropagation();
       }
       return;
-    }
-
-    const key = event.code;
-    let handled = true;
-    if (key === "KeyZ") event.shiftKey ? redo() : undo();
-    else if (key === "KeyY") redo();
-    else if (key === "KeyO") void openImageDialog().catch((error: unknown) => status(String(error)));
-    else if (key === "KeyE") openExportDialog();
-    else if (key === "Digit0") fitZoom();
-    else if (key === "Equal" || key === "NumpadAdd") setZoom(zoom * 1.25);
-    else if (key === "Minus" || key === "NumpadSubtract") setZoom(zoom / 1.25);
-    else handled = false;
-    if (handled) {
-      event.preventDefault();
-      event.stopPropagation();
     }
   }, true);
 }

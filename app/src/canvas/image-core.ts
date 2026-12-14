@@ -508,6 +508,52 @@ export interface ExportPreset {
   quality: number;
 }
 
+/** Print/social document presets for new poster and slide documents. */
+export const POSTER_PRESETS: AssetPreset[] = [
+  { id: "slide-16x9", label: "Slide 16:9 (1920×1080)", width: 1920, height: 1080 },
+  { id: "a4-portrait", label: "A4 poster portrait @300dpi (2480×3508)", width: 2480, height: 3508 },
+  { id: "a4-landscape", label: "A4 landscape @300dpi (3508×2480)", width: 3508, height: 2480 },
+  { id: "a3-portrait", label: "A3 poster @300dpi (3508×4961)", width: 3508, height: 4961 },
+  { id: "social-post", label: "Social post (1080×1080)", width: 1080, height: 1080 },
+  { id: "social-story", label: "Social story (1080×1920)", width: 1080, height: 1920 },
+];
+
+export type AlignMode = "left" | "center" | "right" | "top" | "middle" | "bottom";
+
+/** New top-left corner that aligns `rect` inside a canvas of the given size. */
+export function alignRectInCanvas(
+  rect: { x: number; y: number; width: number; height: number },
+  canvasWidth: number,
+  canvasHeight: number,
+  mode: AlignMode,
+): { x: number; y: number } {
+  switch (mode) {
+    case "left":
+      return { x: 0, y: rect.y };
+    case "right":
+      return { x: Math.max(0, canvasWidth - rect.width), y: rect.y };
+    case "center":
+      return { x: Math.max(0, (canvasWidth - rect.width) / 2), y: rect.y };
+    case "top":
+      return { x: rect.x, y: 0 };
+    case "bottom":
+      return { x: rect.x, y: Math.max(0, canvasHeight - rect.height) };
+    case "middle":
+      return { x: rect.x, y: Math.max(0, (canvasHeight - rect.height) / 2) };
+  }
+}
+
+/** Axis-aligned bounds of a w×h box rotated by `angle` degrees. */
+export function rotatedBounds(width: number, height: number, angle: number): { width: number; height: number } {
+  const radians = (angle * Math.PI) / 180;
+  const cos = Math.abs(Math.cos(radians));
+  const sin = Math.abs(Math.sin(radians));
+  return {
+    width: width * cos + height * sin,
+    height: width * sin + height * cos,
+  };
+}
+
 export const EXPORT_PRESETS: ExportPreset[] = [
   { id: "source", label: "Source resolution (PNG)", suffix: "-edited", width: null, height: null, mime: "image/png", quality: 100 },
   { id: "web", label: "Web asset (WebP 90)", suffix: "-web", width: null, height: null, mime: "image/webp", quality: 90 },
