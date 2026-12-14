@@ -7,7 +7,7 @@ The Linux desktop edition is **Talos Crest**. The Android edition is **Talos
 Pocket**. The Tauri platform configuration selects the appropriate product name
 when building each edition.
 
-Created by Arman Babu Nadaf at Shriptrao Kadam Mahavidyalay, with gratitude to
+Created by Arman Babu Nadaf at , with gratitude to
 mentor Sagar Morde. This project is dedicated in their honor.
 
 ## Build
