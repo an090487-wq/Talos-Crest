@@ -61,6 +61,15 @@ import {
   type VerificationBaseline,
 } from "./change-verification";
 import { initSqlWorkbench, openSqlWorkbench } from "./sql-workbench";
+import {
+  parseCargoList,
+  parseGoList,
+  parseJestList,
+  parsePytestCollect,
+  parseTestOutcomes,
+  type DiscoveredFile,
+  type DiscoveredTest,
+} from "./test-discovery";
 import { builtinCompletionsFor, wordCompletionOptions } from "./builtin-completions";
 import {
   bracketMatching,
@@ -822,6 +831,25 @@ paletteCommands.push(
     keys: "",
     description: "Check the current file against the extension manifest rules",
     run: () => void guard(validateExtensionManifest),
+  },
+  {
+    id: "tests.open",
+    label: "Open Test Explorer",
+    category: "Run",
+    keys: "",
+    description: "Discover and run this workspace's tests in the side pane",
+    run: () => toggleTestPane(true),
+  },
+  {
+    id: "tests.refresh",
+    label: "Refresh Tests",
+    category: "Run",
+    keys: "",
+    description: "Rediscover tests in this workspace",
+    run: () => {
+      toggleTestPane(true);
+      void discoverTests();
+    },
   },
 );
 
@@ -1873,6 +1901,331 @@ function toggleOutline(force?: boolean) {
   syncSidePane();
   scheduleEditorMeasure();
   if (shouldOpen) renderOutline();
+}
+
+// ---------- Test Explorer ----------
+interface TestSectionState {
+  ecosystem: string;
+  files: DiscoveredFile[];
+  error?: string;
+}
+
+const testSections: TestSectionState[] = [];
+const testStatuses = new Map<string, "pass" | "fail" | "run">();
+let testDiscovering = false;
+let testRunning = false;
+
+function setTestStatus(text: string): void {
+  $("test-status").textContent = text;
+}
+
+async function runProjectCapture(
+  program: string,
+  args: string[],
+  root: string,
+): Promise<{ stdout: string; stderr: string; code: number }> {
+  return invoke("run_project_command", { root, program, args });
+}
+
+async function discoverTests(): Promise<void> {
+  const root = getWindowValue("talos.workspace-root");
+  if (!root) {
+    testSections.length = 0;
+    renderTestTree("Open a project folder to discover its tests.");
+    return;
+  }
+  if (testDiscovering) return;
+  testDiscovering = true;
+  renderTestTree("Discovering tests…");
+  const sections: TestSectionState[] = [];
+  let topNames = new Set<string>();
+  try {
+    const listing = await invoke<{ entries: Array<{ name: string }> }>("list_project_directory", {
+      root, path: root, exclusions: [], showHidden: false, showIgnored: true,
+    });
+    topNames = new Set(listing.entries.map((entry) => entry.name));
+  } catch {
+    // Per-ecosystem attempts below still surface their own errors.
+  }
+  const hasPython = topNames.has("pyproject.toml") || topNames.has("pytest.ini")
+    || topNames.has("setup.cfg") || topNames.has("tox.ini")
+    || [...topNames].some((name) => name.endsWith(".py"));
+  if (hasPython) {
+    try {
+      const result = await runProjectCapture("python3", ["-m", "pytest", "--collect-only", "-q"], root);
+      if (result.code === 0) {
+        sections.push({ ecosystem: "pytest", files: parsePytestCollect(result.stdout) });
+      } else {
+        const detail = `${result.stdout}\n${result.stderr}`;
+        sections.push({
+          ecosystem: "pytest", files: [],
+          error: detail.includes("No module named pytest")
+            ? "pytest is not installed — install it with: pip install pytest"
+            : "pytest collection failed. Run it manually to see why.",
+        });
+      }
+    } catch (error) {
+      sections.push({ ecosystem: "pytest", files: [], error: String(error) });
+    }
+  }
+  if (topNames.has("Cargo.toml")) {
+    try {
+      const result = await runProjectCapture("cargo", ["test", "--", "--list"], root);
+      if (result.code === 0) {
+        sections.push({ ecosystem: "cargo", files: parseCargoList(result.stdout) });
+      } else {
+        sections.push({ ecosystem: "cargo", files: [], error: "cargo test --list failed. Run cargo test manually to see why." });
+      }
+    } catch (error) {
+      sections.push({ ecosystem: "cargo", files: [], error: String(error) });
+    }
+  }
+  if (topNames.has("go.mod")) {
+    try {
+      const result = await runProjectCapture("go", ["test", "-list", ".*", "./..."], root);
+      if (result.code === 0) {
+        sections.push({ ecosystem: "go", files: parseGoList(result.stdout) });
+      } else {
+        sections.push({ ecosystem: "go", files: [], error: "Go test listing failed — is the Go toolchain installed?" });
+      }
+    } catch (error) {
+      sections.push({ ecosystem: "go", files: [], error: String(error) });
+    }
+  }
+  if (topNames.has("package.json")) {
+    let jestPresent = false;
+    try {
+      const parsed = JSON.parse(await invoke<string>("read_file", { path: `${root}/package.json` })) as {
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      };
+      jestPresent = Boolean(
+        parsed.dependencies?.jest || parsed.devDependencies?.jest
+        || parsed.dependencies?.["@jest/core"] || parsed.devDependencies?.["@jest/core"],
+      );
+    } catch {
+      // package.json unreadable: skip Jest silently.
+    }
+    if (jestPresent) {
+      try {
+        const result = await runProjectCapture("npm", ["exec", "--", "jest", "--listTests"], root);
+        if (result.code === 0) {
+          sections.push({ ecosystem: "jest", files: parseJestList(result.stdout, root) });
+        } else {
+          sections.push({ ecosystem: "jest", files: [], error: "Jest could not list tests." });
+        }
+      } catch (error) {
+        sections.push({ ecosystem: "jest", files: [], error: String(error) });
+      }
+    }
+  }
+  testSections.length = 0;
+  testSections.push(...sections);
+  testDiscovering = false;
+  const count = sections.reduce(
+    (total, section) => total + section.files.reduce((sum, file) => sum + file.tests.length, 0),
+    0,
+  );
+  renderTestTree(count
+    ? `${count} test${count === 1 ? "" : "s"} discovered — click one to run it.`
+    : "No tests discovered in this workspace yet.");
+}
+
+function renderTestTree(statusText?: string): void {
+  const list = $("test-list");
+  list.replaceChildren();
+  if (statusText) setTestStatus(statusText);
+  if (!testSections.length) {
+    if (!statusText) setTestStatus("No test discovery has run yet.");
+    return;
+  }
+  const badgeFor = (id: string): { glyph: string; cls: string } => {
+    const status = testStatuses.get(id);
+    if (status === "pass") return { glyph: "✓", cls: "pass" };
+    if (status === "fail") return { glyph: "✗", cls: "fail" };
+    if (status === "run") return { glyph: "◌", cls: "run" };
+    return { glyph: "○", cls: "" };
+  };
+  for (const section of testSections) {
+    const heading = document.createElement("div");
+    heading.className = "test-ecosystem";
+    heading.textContent = section.ecosystem;
+    list.appendChild(heading);
+    if (section.error) {
+      const errorEl = document.createElement("div");
+      errorEl.className = "test-error";
+      errorEl.textContent = section.error;
+      list.appendChild(errorEl);
+    }
+    for (const file of section.files) {
+      const header = document.createElement("button");
+      header.type = "button";
+      header.className = "test-file-header";
+      header.title = file.runAll ? `${file.file} — click to run all tests in this file` : file.file;
+      const fileLabel = document.createElement("span");
+      fileLabel.textContent = file.file;
+      const count = document.createElement("span");
+      count.className = "test-count";
+      count.textContent = String(file.tests.length);
+      header.append(fileLabel, count);
+      header.addEventListener("click", () => {
+        if (file.runAll) void runDiscoveredFile(file);
+        else setTestStatus(`${file.file}: run individual tests below (this runner has no per-file mode).`);
+      });
+      list.appendChild(header);
+      for (const test of file.tests) {
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "test-row";
+        row.title = `${test.id} — click to run`;
+        const badge = badgeFor(test.id);
+        const badgeEl = document.createElement("span");
+        badgeEl.className = `test-badge ${badge.cls}`.trim();
+        badgeEl.textContent = badge.glyph;
+        const label = document.createElement("span");
+        label.textContent = test.label;
+        row.append(badgeEl, label);
+        row.addEventListener("click", () => void runDiscoveredTest(file, test));
+        list.appendChild(row);
+      }
+    }
+  }
+}
+
+async function executeTestRun(
+  label: string,
+  spec: { program: string; args: string[] },
+  mark: (outcome: "pass" | "fail") => void,
+): Promise<void> {
+  const root = getWindowValue("talos.workspace-root");
+  if (!root) return;
+  showPanel(true);
+  showTab("build");
+  appendBuild(`▶ ${label}\n`, "dim");
+  try {
+    const result = await runProjectCapture(spec.program, spec.args, root);
+    const pass = result.code === 0;
+    if (result.stdout) appendBuild(result.stdout);
+    if (result.stderr) appendBuild(result.stderr, "err");
+    appendBuild(`— ${pass ? "passed" : "failed"}: ${label} (exit ${result.code})\n`, pass ? "ok" : "err");
+    mark(pass ? "pass" : "fail");
+    setTestStatus(`${label}: ${pass ? "passed" : "FAILED"}.`);
+  } catch (error) {
+    appendBuild(`Could not run test: ${String(error)}\n`, "err");
+    mark("fail");
+    setTestStatus(`Could not run ${label}.`);
+  }
+  renderTestTree();
+}
+
+async function runDiscoveredTest(file: DiscoveredFile, test: DiscoveredTest): Promise<void> {
+  if (testRunning) return;
+  testRunning = true;
+  testStatuses.set(test.id, "run");
+  renderTestTree();
+  try {
+    await executeTestRun(test.id, test.run, (outcome) => testStatuses.set(test.id, outcome));
+  } finally {
+    testRunning = false;
+  }
+  void file;
+}
+
+async function runDiscoveredFile(file: DiscoveredFile): Promise<void> {
+  if (testRunning || !file.runAll) return;
+  const root = getWindowValue("talos.workspace-root");
+  if (!root) return;
+  testRunning = true;
+  for (const test of file.tests) testStatuses.set(test.id, "run");
+  renderTestTree();
+  showPanel(true);
+  showTab("build");
+  appendBuild(`▶ ${file.file} (${file.tests.length} tests)\n`, "dim");
+  try {
+    const result = await runProjectCapture(file.runAll.program, file.runAll.args, root);
+    if (result.stdout) appendBuild(result.stdout);
+    if (result.stderr) appendBuild(result.stderr, "err");
+    const outcomes = parseTestOutcomes(file.ecosystem, `${result.stdout}\n${result.stderr}`);
+    for (const test of file.tests) {
+      testStatuses.set(test.id, outcomes.get(test.id) ?? (result.code === 0 ? "pass" : "fail"));
+    }
+    appendBuild(`— ${file.file}: exit ${result.code}\n`, result.code === 0 ? "ok" : "err");
+    setTestStatus(result.code === 0
+      ? `${file.file}: all ${file.tests.length} passed.`
+      : `${file.file}: failures — see Build output.`);
+  } catch (error) {
+    for (const test of file.tests) testStatuses.set(test.id, "fail");
+    appendBuild(`Could not run ${file.file}: ${String(error)}\n`, "err");
+    setTestStatus(`Could not run ${file.file}.`);
+  } finally {
+    testRunning = false;
+    renderTestTree();
+  }
+}
+
+async function runAllDiscoveredTests(): Promise<void> {
+  if (testRunning) return;
+  testRunning = true;
+  let ran = 0;
+  try {
+    for (const section of testSections) {
+      for (const file of section.files) {
+        if (file.runAll) {
+          for (const test of file.tests) testStatuses.set(test.id, "run");
+          renderTestTree();
+          const root = getWindowValue("talos.workspace-root");
+          if (!root) break;
+          showPanel(true);
+          showTab("build");
+          appendBuild(`▶ ${file.file} (${file.tests.length} tests)\n`, "dim");
+          try {
+            const result = await runProjectCapture(file.runAll.program, file.runAll.args, root);
+            if (result.stdout) appendBuild(result.stdout);
+            if (result.stderr) appendBuild(result.stderr, "err");
+            const outcomes = parseTestOutcomes(file.ecosystem, `${result.stdout}\n${result.stderr}`);
+            for (const test of file.tests) {
+              testStatuses.set(test.id, outcomes.get(test.id) ?? (result.code === 0 ? "pass" : "fail"));
+            }
+            appendBuild(`— ${file.file}: exit ${result.code}\n`, result.code === 0 ? "ok" : "err");
+          } catch (error) {
+            for (const test of file.tests) testStatuses.set(test.id, "fail");
+            appendBuild(`Could not run ${file.file}: ${String(error)}\n`, "err");
+          }
+          ran += file.tests.length;
+          renderTestTree();
+        } else {
+          for (const test of file.tests) {
+            testStatuses.set(test.id, "run");
+            renderTestTree();
+            await executeTestRun(test.id, test.run, (outcome) => testStatuses.set(test.id, outcome));
+            ran += 1;
+            renderTestTree();
+          }
+        }
+      }
+    }
+  } finally {
+    testRunning = false;
+  }
+  const failed = [...testStatuses.values()].filter((status) => status === "fail").length;
+  setTestStatus(failed ? `Finished: ${failed} failing test${failed === 1 ? "" : "s"}.` : `Finished: all ${ran} tests passed.`);
+}
+
+function toggleTestPane(force?: boolean): void {
+  const pane = $("test-pane");
+  const shouldOpen = force ?? pane.classList.contains("hidden");
+  pane.classList.toggle("hidden", !shouldOpen);
+  if (shouldOpen) {
+    $("main").dataset.activeSidePane = pane.id;
+    setActiveNav("tests");
+    syncSidePane();
+    if (!testSections.length && !testDiscovering) void discoverTests();
+  } else {
+    if ($("main").dataset.activeSidePane === pane.id) delete $("main").dataset.activeSidePane;
+    setActiveNav("explorer");
+    syncSidePane();
+  }
+  scheduleEditorMeasure();
 }
 
 type OpenCodePaneModule = typeof import("./opencode-pane");
@@ -4838,6 +5191,14 @@ $("welcome-overlay").addEventListener("click", (event) => {
     view.focus();
   }
 });
+$("test-close").addEventListener("click", () => toggleTestPane(false));
+$("test-refresh").addEventListener("click", () => void discoverTests());
+$("test-run-all").addEventListener("click", () => void runAllDiscoveredTests());
+document.addEventListener("talos:workspace-change", () => {
+  testSections.length = 0;
+  testStatuses.clear();
+  if (!$("test-pane").classList.contains("hidden")) void discoverTests();
+});
 $("dbg-continue").addEventListener("click", () => void debugStep("continue"));
 $("dbg-step-over").addEventListener("click", () => void debugStep("next"));
 $("dbg-step-in").addEventListener("click", () => void debugStep("stepIn"));
@@ -5306,6 +5667,9 @@ for (const button of document.querySelectorAll<HTMLElement>("#activity-bar [data
         showTab("output");
         $("btn-run").focus();
         setActiveNav(view);
+        break;
+      case "tests":
+        toggleTestPane();
         break;
       case "extensions":
         $("btn-ext").click();
