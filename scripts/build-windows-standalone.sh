@@ -17,6 +17,20 @@ fi
 if [[ -n "${MINGW_USR_BIN:-}" ]]; then
   export PATH="$MINGW_USR_BIN:$PATH"
 fi
+# Extracted (dpkg -x) toolchains lack alternatives symlinks; restore them
+# when a -posix driver is present but the plain name is missing.
+for pair in "${MINGW_BIN:-}:x86_64-w64-mingw32-gcc:x86_64-w64-mingw32-gcc-posix" \
+            "${MINGW_BIN:-}:x86_64-w64-mingw32-g++:x86_64-w64-mingw32-g++-posix"; do
+  IFS=: read -r bindir link target <<< "$pair"
+  if [[ -n "$bindir" && -e "$bindir/$target" && ! -e "$bindir/$link" ]]; then
+    ln -sf "$target" "$bindir/$link"
+  fi
+done
+# C dependencies (sqlite3 via cc-rs) need an explicit cross compiler on
+# clean target dirs; the linker var alone is not enough.
+export CC_x86_64_pc_windows_gnu="${CC_x86_64_pc_windows_gnu:-x86_64-w64-mingw32-gcc}"
+export AR_x86_64_pc_windows_gnu="${AR_x86_64_pc_windows_gnu:-x86_64-w64-mingw32-ar}"
+export CXX_x86_64_pc_windows_gnu="${CXX_x86_64_pc_windows_gnu:-x86_64-w64-mingw32-g++}"
 
 cd "$root/app"
 CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="$linker" \
