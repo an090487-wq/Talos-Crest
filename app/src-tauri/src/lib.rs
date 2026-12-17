@@ -465,10 +465,40 @@ fn kill_opencode_server() {
 }
 
 /// Starts (once) a local `opencode serve` process and returns its web UI
-/// URL with credentials embedded, for the OpenCode assistant pane iframe.
-/// The server is reused across opens and killed when Talos exits.
+/// URL for the OpenCode assistant pane iframe. The server is reused across
+/// opens and killed when Talos exits.
+///
+/// Pairing: the single-use `/auth/connect/{code}` link must never be handed
+/// to the iframe — any reload or reopen that navigates to it again lands on
+/// the server's "pairing link expired or already used" page. Instead the
+/// backend redeems a fresh code itself, injects the resulting session
+/// cookie into the webview, and returns the plain web-app URL. If cookie
+/// injection is unavailable it falls back to returning a fresh connect link.
 #[tauri::command]
-fn ensure_opencode_server(root: Option<String>) -> Result<String, String> {
+fn ensure_opencode_server(
+    window: tauri::WebviewWindow,
+    root: Option<String>,
+) -> Result<String, String> {
+    ensure_opencode_server_inner(root, &|name, value, max_age| {
+        let cookie = tauri::webview::Cookie::build((name, value))
+            .domain("127.0.0.1")
+            .path("/")
+            .http_only(true)
+            .same_site(tauri::webview::cookie::SameSite::Lax)
+            .max_age(tauri::webview::cookie::time::Duration::seconds(
+                max_age as i64,
+            ))
+            .build();
+        window
+            .set_cookie(cookie)
+            .map_err(|error| format!("could not set OpenCode session cookie: {error}"))
+    })
+}
+
+fn ensure_opencode_server_inner(
+    root: Option<String>,
+    apply_cookie: &dyn Fn(&str, &str, u64) -> Result<(), String>,
+) -> Result<String, String> {
     let mut guard = OPENCODE_SERVER
         .lock()
         .map_err(|_| "OpenCode server state is unavailable".to_string())?;
@@ -477,7 +507,7 @@ fn ensure_opencode_server(root: Option<String>) -> Result<String, String> {
             Ok(None) => {
                 let (port, password) = (server.port, server.password.clone());
                 drop(guard);
-                return opencode_connect_url(port, &password);
+                return opencode_pairing_url(port, &password, apply_cookie);
             }
             _ => {
                 let _ = server.child.kill();
@@ -546,13 +576,36 @@ fn ensure_opencode_server(root: Option<String>) -> Result<String, String> {
     let (port, password) = (server.port, server.password.clone());
     *guard = Some(server);
     drop(guard);
-    opencode_connect_url(port, &password)
+    opencode_pairing_url(port, &password, apply_cookie)
 }
 
-/// Mints a short-lived pairing code from the local server and returns the
-/// browser connect URL. Navigating an iframe there sets the session
-/// cookie in the webview and redirects into the web app, already paired.
-fn opencode_connect_url(port: u16, password: &str) -> Result<String, String> {
+/// Mints a short-lived, single-use pairing code from the local server.
+///
+/// A freshly spawned `opencode serve` accepts TCP connections before its
+/// pairing service is ready and answers `/api/pair` with the placeholder
+/// code `"service_starting"` (no `expires_in`). Redeeming or navigating to
+/// that placeholder only yields the "pairing link expired or already used"
+/// page, so retry briefly until a real code comes back.
+fn mint_opencode_pair_code(port: u16, password: &str) -> Result<String, String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match mint_opencode_pair_code_once(port, password) {
+            Ok(Some(code)) => return Ok(code),
+            Ok(None) => {}
+            Err(error) => {
+                if std::time::Instant::now() > deadline {
+                    return Err(error);
+                }
+            }
+        }
+        if std::time::Instant::now() > deadline {
+            return Err("OpenCode server did not become ready for pairing in time.".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn mint_opencode_pair_code_once(port: u16, password: &str) -> Result<Option<String>, String> {
     use std::io::Write as _;
     let auth = STANDARD.encode(format!("opencode:{password}"));
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
@@ -580,7 +633,85 @@ fn opencode_connect_url(port: u16, password: &str) -> Result<String, String> {
         .get("code")
         .and_then(|v| v.as_str())
         .ok_or_else(|| "OpenCode pairing response had no code".to_string())?;
-    Ok(format!("http://127.0.0.1:{port}/auth/connect/{code}"))
+    // Real codes come with an expiry; the pre-ready placeholder does not.
+    let ready = value.get("expires_in").is_some() && code != "service_starting";
+    Ok(ready.then(|| code.to_string()))
+}
+
+/// Redeems a pairing code the way a browser would (HTML accept), without
+/// following the redirect, and returns the session cookie the server sets:
+/// `(name, value, max_age_secs)`. A non-302 response (e.g. 401 for an
+/// expired/used code) yields `Ok(None)`.
+fn redeem_opencode_pair_code(
+    port: u16,
+    code: &str,
+) -> Result<Option<(String, String, u64)>, String> {
+    use std::io::Write as _;
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
+        .map_err(|e| format!("could not reach OpenCode server: {e}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| format!("could not configure OpenCode connection: {e}"))?;
+    write!(
+        stream,
+        "GET /auth/connect/{code} HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/html\r\nConnection: close\r\n\r\n"
+    )
+    .map_err(|e| format!("could not redeem OpenCode pairing code: {e}"))?;
+    let mut response = String::new();
+    stream
+        .take(64 * 1024)
+        .read_to_string(&mut response)
+        .map_err(|e| format!("could not read OpenCode pairing response: {e}"))?;
+    let status = response.lines().next().unwrap_or("");
+    if !status.contains(" 302 ") {
+        return Ok(None);
+    }
+    let set_cookie = response
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("set-cookie")
+                .then(|| value.trim().to_string())
+        })
+        .ok_or_else(|| "OpenCode pairing response had no session cookie".to_string())?;
+    let first = set_cookie.split(';').next().unwrap_or("").trim();
+    let (name, value) = first
+        .split_once('=')
+        .ok_or_else(|| "OpenCode session cookie was malformed".to_string())?;
+    // The server sends Max-Age=34560000 (400 days); keep that as the default
+    // so a parsing miss never produces an immediately-expiring cookie.
+    let max_age = set_cookie
+        .split(';')
+        .find_map(|attr| {
+            attr.trim()
+                .to_ascii_lowercase()
+                .strip_prefix("max-age=")
+                .and_then(|digits| digits.trim().parse::<u64>().ok())
+        })
+        .unwrap_or(34_560_000);
+    Ok(Some((name.trim().to_string(), value.trim().to_string(), max_age)))
+}
+
+/// Returns the URL the OpenCode pane iframe should load. Redeems a fresh
+/// pairing code backend-side and hands the session cookie to
+/// `apply_cookie`, so the returned URL is the plain web-app root — safe to
+/// reload or reopen any number of times. If redemption or cookie injection
+/// fails, falls back to a freshly minted single-use connect link.
+fn opencode_pairing_url(
+    port: u16,
+    password: &str,
+    apply_cookie: &dyn Fn(&str, &str, u64) -> Result<(), String>,
+) -> Result<String, String> {
+    let code = mint_opencode_pair_code(port, password)?;
+    if let Ok(Some((name, value, max_age))) = redeem_opencode_pair_code(port, &code) {
+        if apply_cookie(&name, &value, max_age).is_ok() {
+            return Ok(format!("http://127.0.0.1:{port}/"));
+        }
+    }
+    // The minted code may already be consumed by the failed redemption, so
+    // the fallback link must use a brand-new code.
+    let fresh = mint_opencode_pair_code(port, password)?;
+    Ok(format!("http://127.0.0.1:{port}/auth/connect/{fresh}"))
 }
 
 #[tauri::command]
@@ -6932,21 +7063,42 @@ mod tests {
     #[test]
     fn ensure_opencode_server_starts_once_and_reuses() {
         if find_on_path("opencode").is_none() && find_on_path("opencode.exe").is_none() {
-            let error = ensure_opencode_server(None).expect_err("missing binary must error");
+            let error = ensure_opencode_server_inner(None, &|_, _, _| Ok(()))
+                .expect_err("missing binary must error");
             assert!(error.contains("not installed"), "unexpected error: {error}");
             return;
         }
-        let first = ensure_opencode_server(None).expect("server should start");
-        assert!(first.contains("/auth/connect/"), "unexpected url: {first}");
+        use std::cell::RefCell;
+        let cookies = RefCell::new(Vec::<(String, String)>::new());
+        let apply_cookie = |name: &str, value: &str, _max_age: u64| {
+            cookies
+                .borrow_mut()
+                .push((name.to_string(), value.to_string()));
+            Ok(())
+        };
+        let first = ensure_opencode_server_inner(None, &apply_cookie).expect("server should start");
         assert!(first.starts_with("http://127.0.0.1:"), "unexpected url: {first}");
-        // Each ensure mints a fresh single-use code for the same server.
-        let second = ensure_opencode_server(None).expect("server should be reused");
-        assert_ne!(first, second);
-        assert_eq!(
-            first.rsplit('/').count(),
-            second.rsplit('/').count(),
-            "both urls should be connect urls"
+        assert!(first.ends_with('/'), "expected web-app root url: {first}");
+        assert!(
+            !first.contains("/auth/connect/"),
+            "iframe must never receive the single-use connect link: {first}"
         );
+        // The reused server keeps the same root URL; each ensure redeems a
+        // fresh pairing code backend-side and hands over a new session.
+        let second = ensure_opencode_server_inner(None, &apply_cookie).expect("server should be reused");
+        assert_eq!(first, second);
+        let borrowed = cookies.borrow();
+        assert_eq!(borrowed.len(), 2, "each ensure must redeem a fresh session cookie");
+        assert!(
+            borrowed[0].0.starts_with("opencode_session") && !borrowed[0].1.is_empty(),
+            "unexpected session cookie: {}={}",
+            borrowed[0].0,
+            borrowed[0].1
+        );
+        // Session tokens are timestamp-derived, so two redemptions in the
+        // same second legitimately produce the same cookie value.
+        assert_eq!(borrowed[0].0, borrowed[1].0);
+        drop(borrowed);
         kill_opencode_server();
     }
 

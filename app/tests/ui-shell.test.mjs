@@ -629,6 +629,11 @@ test("OpenCode pane embeds the web UI with no header or terminal chrome", async 
   const pane = readFileSync(resolve(appDir, "src/opencode-pane.ts"), "utf8");
   assert.match(pane, /ensure_opencode_server/);
   assert.match(pane, /frame\.src = url;/);
+  // Navigation state is tracked explicitly; frame.src reflects the original
+  // attribute (not the post-redirect URL) and single-use connect links must
+  // never be re-navigated (backend injects the session cookie instead).
+  assert.match(pane, /let navigated = false;/);
+  assert.doesNotMatch(pane, /frame\.src\.includes/);
   assert.doesNotMatch(pane, /terminal_open|opencode mini/);
   assert.match(html, /id="opencode-frame"/);
   assert.doesNotMatch(html, /id="opencode-bar"|id="opencode-model"|id="opencode-view"/);

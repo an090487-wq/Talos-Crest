@@ -27,19 +27,25 @@ function hidePlaceholder(): void {
 }
 
 let opening: Promise<void> | null = null;
+// Set once the iframe has been handed its URL. Tracked explicitly instead
+// of inspecting frame.src: that property reflects the original attribute
+// value, not the post-redirect URL, so it cannot distinguish "connected"
+// from "still holding a single-use connect link".
+let navigated = false;
 
 export async function openOpenCodePane(options: OpenCodePaneOptions = {}): Promise<void> {
   const frame = document.getElementById("opencode-frame") as HTMLIFrameElement | null;
   if (!frame) return;
-  // Already navigated into the connected app: reopening is instant. A
-  // stale /auth/connect/ URL means the single-use code was consumed or
-  // expired without connecting — fall through and mint a fresh one.
-  if (frame.src && !frame.src.includes("/auth/connect/")) {
+  // Already navigated into the web app: reopening is instant and must not
+  // touch the iframe again. The backend injects the session cookie into
+  // the webview and returns the plain app URL, so no single-use pairing
+  // link is ever navigated to — reloading or reopening the pane can no
+  // longer land on "pairing link expired or already used".
+  if (navigated) {
     hidePlaceholder();
     return;
   }
-  // Single-flight: pairing codes are single-use, so concurrent opens must
-  // not navigate the iframe twice with different codes.
+  // Single-flight: concurrent opens must not race to navigate the iframe.
   opening ??= openOpenCodePaneInner(frame, options).finally(() => {
     opening = null;
   });
@@ -55,6 +61,7 @@ async function openOpenCodePaneInner(
     const url = await invoke<string>("ensure_opencode_server", { root: options.cwd ?? null });
     frame.onload = () => hidePlaceholder();
     frame.src = url;
+    navigated = true;
   } catch (error) {
     const message = String(error);
     if (message.includes("not installed")) {
