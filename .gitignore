@@ -1,4 +1,5 @@
 target/
+.flatpak-builder/
 node_modules/
 dist/
 *.bak
