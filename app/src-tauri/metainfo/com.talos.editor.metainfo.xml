@@ -24,10 +24,25 @@
   <url type="bugtracker">https://github.com/an090487-wq/Talos-Crest/issues</url>
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/an090487-wq/Talos-Crest/main/docs/screenshots/talos-crest-linux.png</image>
-      <caption>Talos Crest code editor running on Linux</caption>
+      <image>https://raw.githubusercontent.com/an090487-wq/Talos-Crest/main/docs/screenshots/talos-crest-editor.png</image>
+      <caption>Talos Crest code editor on Linux — syntax highlighting and offline workspace</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/an090487-wq/Talos-Crest/main/docs/screenshots/talos-crest-run-output.png</image>
+      <caption>Running Python locally — Output panel shows program output and exit code</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/an090487-wq/Talos-Crest/main/docs/screenshots/talos-crest-extensions.png</image>
+      <caption>Offline extension marketplace — 145 checksum-verified extensions</caption>
     </screenshot>
   </screenshots>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-contacts">none</content_attribute>
+    <content_attribute id="social-audio">none</content_attribute>
+    <content_attribute id="social-location">none</content_attribute>
+    <content_attribute id="social-chat">none</content_attribute>
+    <content_attribute id="social-info">none</content_attribute>
+  </content_rating>
   <categories>
     <category>Development</category>
     <category>IDE</category>

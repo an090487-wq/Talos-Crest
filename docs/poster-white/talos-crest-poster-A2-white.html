@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TALOS CREST — Poster A2 (594 x 420 mm landscape, white)</title>
+<style>
+  @page { size: 594mm 420mm; margin: 0; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 594mm; height: 420mm; }
+  body {
+    font-family: "Inter", "DejaVu Sans", "Liberation Sans", Arial, sans-serif;
+    background: #ffffff; color: #0f172a;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  .poster {
+    position: relative; width: 594mm; height: 420mm;
+    padding: 9mm 12mm 8mm 12mm; overflow: hidden;
+    display: flex; flex-direction: column; justify-content: space-between;
+    background:
+      linear-gradient(rgba(8,145,178,.05) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(8,145,178,.05) 1px, transparent 1px),
+      #ffffff;
+    background-size: 11mm 11mm, 11mm 11mm, 100% 100%;
+  }
+  .poster::after {
+    content: ""; position: absolute; inset: 4.5mm; pointer-events: none;
+    border: .5mm solid #e2e8f0; border-radius: 4mm;
+  }
+  .watermark {
+    position: absolute; inset: 0; z-index: 0; pointer-events: none;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .watermark svg { width: 310mm; height: 310mm; opacity: .07; }
+  .poster > *:not(.watermark) { position: relative; z-index: 1; }
+  .teal { color: #0d9488; }
+  .mono { font-family: "DejaVu Sans Mono", "Liberation Mono", monospace; }
+
+  /* ---------- header ---------- */
+  header { display: flex; align-items: center; gap: 6mm; }
+  .mark {
+    flex: 0 0 19mm; width: 19mm; height: 19mm; border-radius: 4.5mm;
+    border: .7mm solid #14b8a6; background: #f0fdfa;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .mark svg { width: 10mm; height: 10mm; }
+  h1 { font-size: 16.5mm; line-height: 1; font-weight: 900; letter-spacing: -.2mm; white-space: nowrap; }
+  h1 .crest { color: #14b8a6; }
+  .tagline { font-size: 6.6mm; font-weight: 700; margin-top: 2mm; white-space: nowrap; }
+  .tagline2 { font-size: 6mm; color: #64748b; margin-top: 1mm; white-space: nowrap; }
+  .head-box {
+    margin-left: auto; border: .5mm solid #cbd5e1; border-radius: 4mm; background: #f8fafc;
+    padding: 3.5mm 6mm; text-align: right; flex: 0 0 auto;
+  }
+  .head-box .v { font-size: 6.4mm; font-weight: 800; }
+  .head-box .p { font-size: 5.4mm; color: #64748b; margin-top: 1.5mm; }
+
+  /* ---------- stats ---------- */
+  .stats { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4mm; }
+  .stat {
+    background: #ffffff; border: .5mm solid #e2e8f0; border-radius: 3.5mm;
+    padding: 3.5mm 4mm 3mm; text-align: center;
+  }
+  .stat .n { font-size: 10mm; font-weight: 900; color: #0d9488; line-height: 1.05; }
+  .stat .l { font-size: 4.4mm; color: #64748b; letter-spacing: .25mm; margin-top: 1.5mm; }
+
+  /* ---------- privacy strip ---------- */
+  .privacy {
+    background: #ecfdf5; border: .5mm solid #99f6e4; border-radius: 3.5mm;
+    padding: 3mm 6mm; display: flex; gap: 5mm; align-items: center;
+    font-size: 5.5mm; line-height: 1.42; color: #334155;
+  }
+  .privacy svg { flex: 0 0 9mm; width: 9mm; height: 10mm; }
+  .privacy b { color: #0f172a; }
+
+  /* ---------- middle: vs table + what's inside ---------- */
+  .middle { display: grid; grid-template-columns: 1.08fr .92fr; gap: 7mm; }
+  .sec-head { display: flex; align-items: center; gap: 4mm; margin-bottom: 2.2mm; }
+  .sec-head h2 { font-size: 7.2mm; font-weight: 900; color: #0d9488; letter-spacing: .4mm; white-space: nowrap; }
+  .sec-head .rule { flex: 1; height: .45mm; background: #e2e8f0; }
+  table.vs { width: 100%; border-collapse: collapse; }
+  table.vs th {
+    text-align: left; font-size: 4.6mm; color: #94a3b8; letter-spacing: .3mm;
+    padding: 0 3mm 2mm 0; font-weight: 800;
+  }
+  table.vs td {
+    font-size: 5.15mm; line-height: 1.34; color: #334155; vertical-align: top;
+    padding: 1.7mm 3mm 1.7mm 0; border-top: .4mm solid #e2e8f0;
+  }
+  table.vs td.cap { color: #0f172a; font-weight: 600; }
+  table.vs td.cloud { color: #64748b; }
+  .ok { color: #059669; font-weight: 900; }
+  .no { color: #dc2626; font-weight: 900; }
+  .half { color: #d97706; font-weight: 900; }
+  .dash { color: #94a3b8; font-weight: 900; }
+
+  .inside { display: grid; grid-template-columns: 1fr 1fr; gap: 3.5mm; }
+  .card {
+    background: #ffffff; border: .5mm solid #e2e8f0; border-radius: 3.5mm; padding: 2.8mm 4mm;
+  }
+  .card h3 { font-size: 5.9mm; font-weight: 800; color: #0f172a; }
+  .card h3 .ic { color: #0d9488; font-weight: 900; }
+  .card p { font-size: 5.05mm; line-height: 1.38; color: #475569; margin-top: 1.3mm; }
+  .card p b { color: #0f172a; }
+
+  /* ---------- OS tree ---------- */
+  .os-cards { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4mm; }
+  .os-card {
+    background: #ffffff; border: .5mm solid #cbd5e1; border-radius: 4mm; padding: 3.5mm 5mm;
+  }
+  .os-card h3 { font-size: 6.4mm; font-weight: 800; }
+  .os-card .sub { font-family: "DejaVu Sans Mono", monospace; font-size: 4.7mm; color: #0d9488; font-weight: 700; margin-top: 1.5mm; }
+  .os-card.win .sub { color: #2563eb; }
+  .os-card.droid .sub { color: #16a34a; }
+  .tree {
+    font-family: "DejaVu Sans Mono", monospace; font-size: 4.45mm; line-height: 1.3;
+    color: #475569; margin-top: 1.8mm; white-space: pre-wrap;
+  }
+  .tree b { color: #0f172a; }
+  .tree .amber { color: #b45309; font-weight: 700; }
+  .footnote { font-size: 4.9mm; line-height: 1.4; color: #64748b; margin-top: 2.8mm; }
+  .footnote b { color: #334155; }
+
+  /* ---------- footer ---------- */
+  footer { border-top: .5mm solid #e2e8f0; padding-top: 2.5mm; display: flex; gap: 6mm; align-items: center; }
+  .pills { display: flex; flex-wrap: wrap; gap: 2.5mm; flex: 1; }
+  .pill {
+    font-size: 5mm; color: #334155; background: #f8fafc; border: .45mm solid #cbd5e1;
+    border-radius: 999px; padding: 1.4mm 4mm; white-space: nowrap;
+  }
+  .tech { font-size: 5mm; line-height: 1.5; color: #475569; text-align: right; font-family: "DejaVu Sans Mono", monospace; white-space: nowrap; }
+  .tech b { color: #0f172a; }
+  .qrpanel {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 4mm;
+    background: #ffffff; border: .6mm solid #14b8a6; border-radius: 4mm; padding: 3mm 5mm 3mm 3mm;
+  }
+  .qrpanel img { width: 24mm; height: 24mm; display: block; }
+  .qrpanel .qt { }
+  .qrpanel .lab { font-size: 4.6mm; letter-spacing: .4mm; color: #0d9488; font-weight: 900; }
+  .qrpanel .id { font-size: 6.2mm; font-weight: 900; color: #0f172a; margin-top: 1.2mm; }
+  .qrpanel .repos { font-size: 4.8mm; color: #64748b; margin-top: 1.2mm; line-height: 1.4; }
+</style>
+</head>
+<body>
+<div class="poster">
+
+  <div class="watermark" aria-hidden="true">
+    <svg viewBox="0 0 512 512">
+      <rect width="512" height="512" rx="110" fill="#0d0f12"/>
+      <circle cx="256" cy="256" r="230" fill="#c9863a" opacity="0.28"/>
+      <polygon points="256,72 414,164 414,348 256,440 98,348 98,164" fill="#171a1f" stroke="#c9863a" stroke-width="26" stroke-linejoin="round"/>
+      <polygon points="256,102 388,179 388,333 256,410 124,333 124,179" fill="none" stroke="#f3c47a" stroke-opacity="0.3" stroke-width="3"/>
+      <path d="M176 196 H336 V238 H277 V348 H235 V238 H176 Z" fill="#d8d5cf"/>
+      <path d="M176 196 H336 V205 H176 Z" fill="#ffffff" opacity="0.7"/>
+    </svg>
+  </div>
+
+  <header>
+    <div class="mark"><svg viewBox="0 0 24 24"><path d="M12 3 L21 12 L12 21 L3 12 Z" fill="#14b8a6"/></svg></div>
+    <div>
+      <h1>TALOS <span class="crest">CREST</span></h1>
+      <p class="tagline">The offline-first editor that proves its changes.</p>
+      <p class="tagline2">Your code never leaves your machine.</p>
+    </div>
+    <div class="head-box">
+      <div class="v">v0.1.0 &middot; MIT</div>
+      <div class="p">Linux &middot; Windows &middot; Android</div>
+    </div>
+  </header>
+
+  <section class="stats">
+    <div class="stat"><div class="n">56</div><div class="l">LANGUAGES TO RUN</div></div>
+    <div class="stat"><div class="n">28</div><div class="l">REAL BUILDS</div></div>
+    <div class="stat"><div class="n">30</div><div class="l">LANGUAGE SERVERS</div></div>
+    <div class="stat"><div class="n">145</div><div class="l">OFFLINE EXTENSIONS</div></div>
+    <div class="stat"><div class="n">500+</div><div class="l">TESTS PASSING</div></div>
+    <div class="stat"><div class="n">0</div><div class="l">TELEMETRY</div></div>
+  </section>
+
+  <section class="privacy">
+    <svg viewBox="0 0 24 28"><path d="M12 2 L21 5 V13 C21 19 17 23.5 12 26 C7 23.5 3 19 3 13 V5 Z" fill="#0f172a"/></svg>
+    <p><b>Privacy by architecture, not by policy.</b> No account. No telemetry. No cloud AI. Extensions cannot run code unless you explicitly grant it. A local pairing-code pane and your own Ollama models stay on your machine too. <b>Your machine is the cloud.</b></p>
+  </section>
+
+  <div class="middle">
+    <section>
+      <div class="sec-head"><h2>TALOS CREST VS. CLOUD IDES</h2><div class="rule"></div></div>
+      <table class="vs">
+        <tr><th style="width:31%">CAPABILITY</th><th style="width:37%">TALOS CREST</th><th style="width:32%">TYPICAL CLOUD IDE</th></tr>
+        <tr><td class="cap">Works fully offline (edit &middot; run &middot; build &middot; test &middot; debug)</td><td><span class="ok">&#10003;</span> bundled engines + toolchains</td><td class="cloud"><span class="half">&#9680;</span> core features want a connection</td></tr>
+        <tr><td class="cap">Telemetry &amp; accounts</td><td><span class="ok">&#10003;</span> none &mdash; by design</td><td class="cloud"><span class="no">&#10007;</span> accounts &amp; usage data are the business model</td></tr>
+        <tr><td class="cap">Error memory with evidence</td><td><span class="ok">&#10003;</span> Chronicle links failures to later fixes</td><td class="cloud"><span class="dash">&mdash;</span> errors vanish when the tab closes</td></tr>
+        <tr><td class="cap">Verified-change ledger</td><td><span class="ok">&#10003;</span> every edit&rsquo;s effect is measured &amp; recorded</td><td class="cloud"><span class="dash">&mdash;</span> CI tells you later, if at all</td></tr>
+        <tr><td class="cap">Security scanning built in</td><td><span class="ok">&#10003;</span> Sentinel: secrets, sinks, 8 audit adapters</td><td class="cloud"><span class="half">&#9680;</span> paid add-ons, cloud uploads</td></tr>
+        <tr><td class="cap">Extension safety + creator path</td><td><span class="ok">&#10003;</span> 145 curated offline &mdash; checksummed, publisher-pinned; scaffold &rarr; validate &rarr; install &rarr; share</td><td class="cloud"><span class="no">&#10007;</span> extension hosts run arbitrary code</td></tr>
+        <tr><td class="cap">AI that stays local</td><td><span class="ok">&#10003;</span> Ollama + embedded OpenCode pane &mdash; your models, your machine</td><td class="cloud"><span class="no">&#10007;</span> prompts and code sent to the cloud</td></tr>
+        <tr><td class="cap">Database, image &amp; poster studio built in</td><td><span class="ok">&#10003;</span> SQL Workbench + Canvas (templates, pages, presenter, PDF)</td><td class="cloud"><span class="half">&#9680;</span> another extension, another account</td></tr>
+      </table>
+    </section>
+
+    <section>
+      <div class="sec-head"><h2>WHAT&rsquo;S INSIDE</h2><div class="rule"></div></div>
+      <div class="inside">
+        <article class="card">
+          <h3><span class="ic">&#9654;</span> Run, build &amp; debug</h3>
+          <p><b>56 run, 28 build</b> &mdash; Python to Zig, COBOL to Solidity. Breakpoints, stepping &amp; locals for Python and Node/TypeScript. Errors in <b>Problems</b>.</p>
+        </article>
+        <article class="card">
+          <h3><span class="ic">&#10003;</span> Test Explorer &amp; launches</h3>
+          <p>Discovers <b>pytest &middot; Cargo &middot; Go &middot; Jest</b> tests; run one, a file, or all. <b>Named launch configs</b> carry args/env/cwd into runs, tests &amp; debug.</p>
+        </article>
+        <article class="card">
+          <h3><span class="ic">&#10022;</span> Language intelligence</h3>
+          <p><b>30 LSP configs:</b> completion, hover, definition, rename, code actions, signature help, inlay hints. <b>TS/Python/Java servers auto-install.</b></p>
+        </article>
+        <article class="card">
+          <h3><span class="ic">&#9719;</span> Chronicle memory</h3>
+          <p>Errors, fixes &amp; decisions on-disk (SQLite + full-text), redacted &amp; linked &mdash; the <b>same failure is never solved twice</b>. From your <b>@decision</b> markers.</p>
+        </article>
+        <article class="card">
+          <h3><span class="ic">&#9678;</span> Observatory &amp; Sentinel</h3>
+          <p>Dependency graph &amp; cycles, <b>offline lockfile verification</b>, debt hotspots, self-measured analysis cost. <b>Sentinel</b> scans for secrets &amp; sinks.</p>
+        </article>
+        <article class="card">
+          <h3><span class="ic">&#9638;</span> Canvas poster studio</h3>
+          <p>Editable <b>text &amp; shape layers</b>, Event/Slide/Quote templates, <b>multi-page docs</b>, notes, <b>presenter mode</b>, print-PDF export, enhance-clarity.</p>
+        </article>
+        <article class="card">
+          <h3><span class="ic">&#9971;</span> SQL Workbench</h3>
+          <p><b>Bundled SQLite engine &mdash; no server.</b> Editable grid that writes back; EXPLAIN, history, CSV/JSON export, FK info, charts.</p>
+        </article>
+        <article class="card">
+          <h3><span class="ic">&#11042;</span> Extensions &amp; local AI</h3>
+          <p><b>145 checksum-verified, publisher-pinned extensions</b> + creator path: scaffold &rarr; validate &rarr; install &rarr; share. Ollama &amp; <b>OpenCode pane</b> stay local.</p>
+        </article>
+      </div>
+    </section>
+  </div>
+
+  <section>
+    <div class="sec-head"><h2>RUNS EVERYWHERE &mdash; THE OPERATING-SYSTEM TREE</h2><div class="rule"></div></div>
+    <div class="os-cards">
+      <article class="os-card">
+        <h3>Linux &mdash; Talos Crest (.deb / portable binary)</h3>
+        <div class="sub">Linux (x86_64)</div>
+        <div class="tree">&#9500;&#9472; <b>Debian family</b> &mdash; .deb installer
+&#9474; &#9500;&#9472; Debian &middot; Ubuntu &middot; Mint &middot; Pop!_OS
+&#9474; &#9492;&#9472; Kali &middot; Raspberry Pi OS*
+&#9500;&#9472; <b>Arch family</b> &mdash; portable binary
+&#9474; &#9492;&#9472; Arch &middot; Manjaro &middot; Garuda &middot; EndeavourOS
+&#9500;&#9472; <b>Fedora family + openSUSE</b> &mdash; portable
+&#9474; &#9492;&#9472; Fedora &middot; RHEL
+&#9492;&#9472; <b>Tails OS</b> &mdash; portable, from USB
+   &#9492;&#9472; amnesic &mdash; nothing persists</div>
+      </article>
+      <article class="os-card win">
+        <h3>Windows &mdash; Talos Crest (portable)</h3>
+        <div class="sub">Windows 11 (x64)</div>
+        <div class="tree">&#9492;&#9472; <b>Portable .zip</b> &mdash; no installer
+   &#9500;&#9472; TalosCrest-Windows-x64
+   &#9500;&#9472; runs from any folder or USB stick
+   &#9492;&#9472; HTML opens Live Studio;
+      CSS gets Output explanations
+
+<span class="amber">macOS &mdash; planned, not yet shipped</span></div>
+      </article>
+      <article class="os-card droid">
+        <h3>Android &mdash; Talos Pocket (APK)</h3>
+        <div class="sub">Android (APK, sideload)</div>
+        <div class="tree">&#9500;&#9472; <b>Stock Android</b>
+&#9500;&#9472; <b>GrapheneOS</b> &mdash; sideload the APK
+&#9492;&#9472; <b>AOSP-based ROMs</b>
+   &#9492;&#9472; Python &middot; JavaScript &middot; Lua run
+      <b>inside the app &mdash; no Termux</b></div>
+      </article>
+    </div>
+    <p class="footnote"><b>Honest footnote:</b> Linux verified on Debian-family systems; other families run the portable binary (native .rpm/Arch packages on the roadmap). *Pi OS varies by board. Windows/Android builds cross-compiled &amp; launch-checked where hardware allowed. Nothing on this tree phones home.</p>
+  </section>
+
+  <footer>
+    <div class="pills">
+      <span class="pill">Debian family &middot; .deb</span>
+      <span class="pill">Arch/Fedora &middot; portable</span>
+      <span class="pill">Tails OS &middot; USB, amnesic</span>
+      <span class="pill">Windows 11 &middot; portable</span>
+      <span class="pill">Android + GrapheneOS &middot; Pocket APK, no Termux</span>
+    </div>
+    <div class="tech">Rust &middot; Tauri 2 &middot; TypeScript &middot; <b>HCL custom code engine</b> &middot; SQLite<br>~47k lines &middot; 122 backend commands &middot; 500+ tests &middot; MIT</div>
+    <div class="qrpanel">
+      <img src="github-qr.png" alt="GitHub QR code">
+      <div class="qt">
+        <div class="lab">GITHUB</div>
+        <div class="id">@an090487-wq</div>
+        <div class="repos">Talos-Crest &middot; Talos-Pocket<br>Scan to open the profile</div>
+      </div>
+    </div>
+  </footer>
+
+</div>
+</body>
+</html>

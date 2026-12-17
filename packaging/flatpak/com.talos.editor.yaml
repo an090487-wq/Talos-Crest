@@ -1,0 +1,52 @@
+# Talos Crest — Flatpak manifest (local/store packaging)
+#
+# Local test build (packages the already-built release binary + resources):
+#   flatpak-builder --user --install --force-clean build-dir \
+#     packaging/flatpak/com.talos.editor.yaml
+#
+# NOTE for Flathub submission: Flathub requires building from source, not a
+# prebuilt binary. Before submitting, convert the `talos-crest` module to a
+# source build (git source at a tagged release + cargo vendor sources +
+# node_modules sources) — see docs/STORE_SUBMISSION.md.
+app-id: com.talos.editor
+runtime: org.gnome.Platform
+runtime-version: '48'
+sdk: org.gnome.Sdk
+command: talos-gui
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --filesystem=home
+  - --talk-name=org.freedesktop.portal.FileChooser
+modules:
+  - name: talos-crest
+    buildsystem: simple
+    sources:
+      - type: file
+        path: ../../target/release/talos-gui
+      - type: dir
+        path: ../../target/release/languages
+        dest: languages
+      - type: dir
+        path: ../../target/release/registry
+        dest: registry
+      - type: file
+        path: com.talos.editor.desktop
+      - type: file
+        path: ../../app/src-tauri/metainfo/com.talos.editor.metainfo.xml
+      - type: file
+        path: ../../app/src-tauri/icons/icon.png
+    build-commands:
+      - install -Dm755 talos-gui /app/bin/talos-gui
+      - cp -r languages registry /app/bin/
+      - mkdir -p /app/lib/com.talos.editor /app/lib/talos-gui
+      - cp -r languages registry /app/lib/com.talos.editor/
+      - cp -r languages registry /app/lib/talos-gui/
+      - install -Dm644 com.talos.editor.desktop /app/share/applications/com.talos.editor.desktop
+      - install -Dm644 com.talos.editor.metainfo.xml /app/share/metainfo/com.talos.editor.metainfo.xml
+      - install -Dm644 icon.png /app/share/icons/hicolor/512x512/apps/com.talos.editor.png
+      - install -Dm644 icon.png /app/share/icons/hicolor/512x512/apps/talos-gui.png
+      - install -Dm644 icon.png /app/share/icons/hicolor/256x256/apps/com.talos.editor.png
+      - install -Dm644 icon.png /app/share/icons/hicolor/256x256/apps/talos-gui.png

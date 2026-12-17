@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TALOS CREST — Poster (1 x 1 m, white)</title>
+<style>
+  @page { size: 1000mm 1000mm; margin: 0; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1000mm; height: 1000mm; }
+  body {
+    font-family: "Inter", "DejaVu Sans", "Liberation Sans", Arial, sans-serif;
+    background: #ffffff; color: #0f172a;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  .poster {
+    position: relative; width: 1000mm; height: 1000mm;
+    padding: 22mm 26mm 18mm 26mm; overflow: hidden;
+    display: flex; flex-direction: column;
+    background:
+      linear-gradient(rgba(8,145,178,.05) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(8,145,178,.05) 1px, transparent 1px),
+      #ffffff;
+    background-size: 14mm 14mm, 14mm 14mm, 100% 100%;
+  }
+  .poster::after {
+    content: ""; position: absolute; inset: 8mm; pointer-events: none;
+    border: .6mm solid #e2e8f0; border-radius: 6mm;
+  }
+  .mono { font-family: "DejaVu Sans Mono", "Liberation Mono", monospace; }
+
+  /* ---------- header ---------- */
+  header { display: flex; align-items: flex-start; gap: 10mm; }
+  .shield { flex: 0 0 40mm; width: 40mm; height: 47mm; }
+  h1 { font-size: 34mm; line-height: .95; letter-spacing: -.4mm; font-weight: 900; }
+  h1 .crest { color: #06a5c6; }
+  .tagline { font-size: 10.5mm; color: #334155; margin-top: 4mm; font-weight: 500; }
+  .head-right {
+    margin-left: auto; text-align: right; flex: 0 0 auto;
+    border-right: 2.4mm solid #f59e0b; padding-right: 6mm;
+    font-family: "DejaVu Sans Mono", monospace;
+  }
+  .head-right .ver { font-size: 9mm; font-weight: 700; }
+  .head-right .plat { font-size: 7.6mm; color: #64748b; margin-top: 3mm; }
+  .head-right .size { font-size: 7.6mm; color: #64748b; margin-top: 1.5mm; }
+
+  /* ---------- offline strip ---------- */
+  .offline {
+    margin-top: 11mm; display: flex; align-items: center; gap: 10mm;
+    background: #ecfeff; border: .55mm solid #a5f3fc; border-left: 3mm solid #06b6d4;
+    border-radius: 5mm; padding: 7mm 10mm;
+  }
+  .offline .big { font-size: 14mm; font-weight: 900; color: #0e7490; white-space: nowrap; }
+  .offline .big span { color: #0f172a; }
+  .offline p { font-size: 6.2mm; line-height: 1.45; color: #334155; }
+  .offline p b { color: #b45309; }
+
+  /* ---------- stats ---------- */
+  .stats { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6mm; margin-top: 8mm; }
+  .stat {
+    background: #fff; border: .5mm solid #e2e8f0; border-top: 2mm solid #06b6d4;
+    border-radius: 4mm; padding: 6mm 6mm 5.5mm;
+  }
+  .stat .n { font-size: 16mm; font-weight: 900; color: #0891b2; line-height: 1; }
+  .stat .l { font-size: 5.5mm; color: #475569; margin-top: 3mm; line-height: 1.3; }
+
+  /* ---------- proves band ---------- */
+  .proves {
+    margin-top: 8mm; display: grid; grid-template-columns: 1.05fr .95fr; gap: 7mm;
+    background: #f8fafc; border: .5mm solid #e2e8f0; border-left: 3mm solid #06b6d4;
+    border-radius: 5mm; padding: 8mm 9mm;
+  }
+  .proves h2 { font-size: 10.5mm; color: #0891b2; }
+  .proves h2 .num { font-size: 17mm; color: #0f172a; font-weight: 900; }
+  .proves ul { list-style: none; margin-top: 3mm; }
+  .proves li { font-size: 6.3mm; line-height: 1.5; color: #334155; padding-left: 8mm; position: relative; margin-top: 2.5mm; }
+  .proves li::before { content: ""; position: absolute; left: 0; top: 2.8mm; width: 3.4mm; height: 3.4mm; background: #06b6d4; }
+  .proves li b { color: #b45309; }
+  .problems {
+    background: #fff; border: .5mm solid #cbd5e1; border-radius: 4mm; overflow: hidden;
+    font-family: "DejaVu Sans Mono", monospace; align-self: center;
+  }
+  .problems .ph { font-size: 6mm; color: #64748b; padding: 4.5mm 6mm; border-bottom: .4mm solid #e2e8f0; background: #f8fafc; }
+  .problems .row { padding: 4.5mm 6mm 5mm; border-left: 1.8mm solid #f59e0b; }
+  .problems .row.r2 { border-left-color: transparent; }
+  .problems .e { font-size: 6.4mm; }
+  .problems .e .err { color: #dc2626; } .problems .e .loc { color: #0891b2; }
+  .problems .m { font-size: 6.1mm; color: #334155; margin-top: 1.8mm; }
+  .problems .row + .row { border-top: .35mm solid #e2e8f0; }
+
+  /* ---------- capabilities ---------- */
+  .caps-head { margin-top: 11mm; display: flex; align-items: baseline; gap: 8mm; }
+  .caps-head h2 { font-size: 13mm; font-weight: 900; }
+  .caps-head h2 .u { color: #0891b2; }
+  .caps-head p { font-size: 6.4mm; color: #64748b; }
+  .caps {
+    display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(4, 1fr);
+    gap: 6mm; margin-top: 7mm; flex: 1 1 auto; min-height: 0;
+  }
+  .cap {
+    background: #fff; border: .5mm solid #e2e8f0; border-radius: 4.5mm; padding: 6.5mm 7mm;
+  }
+  .cap.key { border-color: #f59e0b; border-width: .7mm; background: #fffbeb; }
+  .cap .top { display: flex; align-items: center; gap: 4mm; }
+  .cap .ic {
+    flex: 0 0 13mm; width: 13mm; height: 13mm; border-radius: 3mm;
+    background: #ecfeff; border: .45mm solid #a5f3fc; color: #0891b2;
+    display: flex; align-items: center; justify-content: center; font-size: 7.5mm; font-weight: 900;
+  }
+  .cap.key .ic { background: #fef3c7; border-color: #fcd34d; color: #b45309; }
+  .cap h3 { font-size: 9mm; line-height: 1.15; font-weight: 800; }
+  .cap p { font-size: 6.8mm; line-height: 1.58; color: #475569; margin-top: 4.5mm; }
+  .cap p b { color: #b45309; font-weight: 700; }
+  .cap p .c { color: #0891b2; font-weight: 700; }
+
+  /* ---------- bonus strip ---------- */
+  .bonus {
+    margin-top: 8mm; background: #0f172a; color: #e2e8f0; border-radius: 5mm;
+    padding: 7mm 9mm; display: flex; gap: 8mm; align-items: center; flex: 0 0 auto;
+  }
+  .bonus .bt { font-size: 7.4mm; font-weight: 800; color: #fbbf24; white-space: nowrap; font-family: "DejaVu Sans Mono", monospace; }
+  .bonus p { font-size: 6.1mm; line-height: 1.55; }
+  .bonus b { color: #22d3ee; }
+
+  /* ---------- OS tree ---------- */
+  .os { margin-top: 9mm; flex: 0 0 auto; }
+  .os-head { display: flex; align-items: baseline; gap: 8mm; }
+  .os-head h2 { font-size: 12mm; font-weight: 900; }
+  .os-head h2 .u { color: #0891b2; }
+  .os-head p { font-size: 6.2mm; color: #64748b; }
+  .trunk { display: flex; flex-direction: column; align-items: center; margin-top: 5mm; }
+  .trunk .root-pill {
+    background: #0f172a; color: #fff; border-radius: 999px; padding: 4mm 12mm;
+    font-size: 7.5mm; font-weight: 800; letter-spacing: .2mm;
+  }
+  .trunk .root-pill span { color: #22d3ee; }
+  .trunk .stem { width: .8mm; height: 9mm; background: #94a3b8; }
+  .trunk .bar { width: 66.6%; height: .8mm; background: #94a3b8; }
+  .branches { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6mm; }
+  .branch { position: relative; padding-top: 9mm; }
+  .branch::before { content: ""; position: absolute; top: 0; left: 50%; width: .8mm; height: 9mm; background: #94a3b8; }
+  .branch-card {
+    background: #fff; border: .55mm solid #cbd5e1; border-top: 2mm solid #06b6d4;
+    border-radius: 4.5mm; padding: 5.5mm 6.5mm 4mm; height: 100%;
+  }
+  .branch-card.win { border-top-color: #2563eb; }
+  .branch-card.droid { border-top-color: #16a34a; }
+  .branch-card .b-root { font-size: 8mm; font-weight: 900; color: #0f172a; }
+  .branch-card .b-root small { display: block; font-size: 5.4mm; font-weight: 600; color: #64748b; margin-top: 1.5mm; }
+  .tree { list-style: none; margin-top: 4mm; }
+  .tree li {
+    position: relative; padding: 2.2mm 0 2.2mm 9mm; border-top: .35mm dashed #e2e8f0;
+    font-size: 6mm; line-height: 1.35; color: #334155;
+  }
+  .tree li::before { content: ""; position: absolute; left: 2mm; top: 5.8mm; width: 5mm; height: .55mm; background: #94a3b8; }
+  .tree li::after { content: ""; position: absolute; left: 0; top: 4.3mm; width: 3mm; height: 3mm; border-radius: 50%; background: #06b6d4; }
+  .branch-card.win .tree li::after { background: #2563eb; }
+  .branch-card.droid .tree li::after { background: #16a34a; }
+  .tree li b { color: #0f172a; }
+  .tree li .tag {
+    float: right; font-family: "DejaVu Sans Mono", monospace; font-size: 4.6mm; font-weight: 700;
+    color: #0e7490; background: #ecfeff; border: .4mm solid #a5f3fc; border-radius: 999px; padding: .6mm 3mm;
+  }
+  .tree li .tag.exp { color: #b45309; background: #fffbeb; border-color: #fcd34d; }
+  .tree li .sub { display: block; font-size: 5.2mm; color: #64748b; margin-top: .8mm; }
+
+  /* ---------- footer ---------- */
+  footer { margin-top: 8mm; border-top: .5mm solid #e2e8f0; padding-top: 5.5mm; display: flex; gap: 10mm; flex: 0 0 auto; }
+  .foot-main { flex: 1; font-family: "DejaVu Sans Mono", monospace; }
+  .foot-main .lab { color: #b45309; font-size: 6.4mm; margin-top: 3.5mm; }
+  .foot-main .lab:first-child { margin-top: 0; }
+  .foot-main .txt { font-size: 6.2mm; line-height: 1.6; color: #334155; margin-top: 1.2mm; }
+  .qrbox { flex: 0 0 54mm; text-align: center; font-family: "DejaVu Sans Mono", monospace; }
+  .qr {
+    width: 33mm; height: 33mm; margin: 0 auto; border: .55mm dashed #94a3b8; border-radius: 3mm;
+    display: flex; align-items: center; justify-content: center; color: #94a3b8; font-size: 5.5mm; background: #f8fafc;
+  }
+  .qrbox .who { font-size: 5.6mm; color: #0f172a; font-weight: 700; margin-top: 3mm; line-height: 1.4; }
+</style>
+</head>
+<body>
+<div class="poster">
+
+  <header>
+    <svg class="shield" viewBox="0 0 100 118" aria-label="Talos Crest shield">
+      <path d="M50 4 L94 18 V58 C94 86 76 104 50 114 C24 104 6 86 6 58 V18 Z" fill="#ffffff" stroke="#06b6d4" stroke-width="5"/>
+      <path d="M50 13 L85 25 V58 C85 80 70 95 50 103 C30 95 15 80 15 58 V25 Z" fill="none" stroke="#0f172a" stroke-opacity=".14" stroke-width="2"/>
+      <path d="M28 42 H72 V52 H56 V86 H44 V52 H28 Z" fill="#f59e0b"/>
+      <path d="M38 66 L50 56 L62 66" fill="none" stroke="#0891b2" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <div>
+      <h1>TALOS <span class="crest">CREST</span></h1>
+      <p class="tagline">The offline-first editor that proves its changes.</p>
+    </div>
+    <div class="head-right">
+      <div class="ver">Version 0.1.0</div>
+      <div class="plat">Linux &middot; Windows &middot; Android</div>
+      <div class="size">~9 MB install</div>
+    </div>
+  </header>
+
+  <section class="offline">
+    <div class="big">0 <span>telemetry &middot; 0 accounts &middot; 100% offline</span></div>
+    <p><b>No account. No cloud. No tracking.</b> Your code stays on your machine &mdash;
+       <b>no extension code ever executes</b>, and extensions are verified by
+       <b>checksum &amp; publisher pinning</b> before they are trusted.</p>
+  </section>
+
+  <section class="stats">
+    <div class="stat"><div class="n">56</div><div class="l">runnable languages</div></div>
+    <div class="stat"><div class="n">28</div><div class="l">one-click builds</div></div>
+    <div class="stat"><div class="n">143</div><div class="l">syntax grammars bundled</div></div>
+    <div class="stat"><div class="n">145</div><div class="l">offline extensions</div></div>
+    <div class="stat"><div class="n">8</div><div class="l">external scanner adapters</div></div>
+    <div class="stat"><div class="n">420+</div><div class="l">automated tests passing</div></div>
+  </section>
+
+  <section class="proves">
+    <div>
+      <h2>PROVES ITS CHANGES <span class="num">420+</span></h2>
+      <ul>
+        <li><b>Verified-change ledger:</b> exactly which diagnostics a change fixed or introduced, with evidence.</li>
+        <li>Inferred links are marked <b>inferred</b> &mdash; never claimed as proven.</li>
+        <li>Compiler errors land parsed <b>(file, line, column)</b> in the Problems panel &mdash; click to jump to the line.</li>
+      </ul>
+    </div>
+    <div class="problems">
+      <div class="ph">Problems &middot; 2 parsed</div>
+      <div class="row"><div class="e"><span class="err">error</span> <span class="loc">main.rs:42:17</span></div><div class="m">cannot borrow `buf` as mutable</div></div>
+      <div class="row r2"><div class="e"><span class="err">error</span> <span class="loc">util.rs:8:5</span></div><div class="m">unresolved import `parse`</div></div>
+    </div>
+  </section>
+
+  <div class="caps-head">
+    <h2>What Talos Crest <span class="u">can do</span></h2>
+    <p>12 built-in capabilities &mdash; all local, all offline</p>
+  </div>
+
+  <section class="caps">
+    <article class="cap">
+      <div class="top"><div class="ic">01</div><h3>Code Editor</h3></div>
+      <p>CodeMirror 6 editor with <b>143 bundled grammars</b>, automatic language detection (filename, shebang, content), multi-cursor, tabs with undo, and a code outline.</p>
+    </article>
+    <article class="cap">
+      <div class="top"><div class="ic">02</div><h3>Run &amp; Build Locally</h3></div>
+      <p><span class="c">56 runnable languages</span> and <b>28 one-click builds</b> using your local toolchain. Nothing is uploaded to an online runner.</p>
+    </article>
+    <article class="cap">
+      <div class="top"><div class="ic">03</div><h3>Problems &amp; Diagnostics</h3></div>
+      <p>Compiler &amp; interpreter errors parsed to <b>file : line : column</b>, clickable in Problems. Plus JSON checks, custom error rules, and TODO markers.</p>
+    </article>
+    <article class="cap">
+      <div class="top"><div class="ic">04</div><h3>Security Scanning</h3></div>
+      <p><b>8 external scanner adapters.</b> Secret, code-sink &amp; config scanning with masked evidence. Sensitive files always excluded; owner-only databases.</p>
+    </article>
+    <article class="cap">
+      <div class="top"><div class="ic">05</div><h3>Git Panel, Built In</h3></div>
+      <p>Staged &amp; unstaged changes, conflicts, diff preview, branches, history and commit &mdash; <b>fetch / pull / push only when you press them</b>.</p>
+    </article>
+    <article class="cap">
+      <div class="top"><div class="ic">06</div><h3>SQL Workbench</h3></div>
+      <p>Open or create SQLite databases, run queries, and edit data in a grid that <b>writes back</b> by primary key &mdash; insert, delete, and NULL included.</p>
+    </article>
+    <article class="cap">
+      <div class="top"><div class="ic">07</div><h3>Observatory</h3></div>
+      <p>Project <b>dependency graph &amp; cycle detection</b>, architecture view, performance budget, dependency sandbox, and technical-debt hotspots.</p>
+    </article>
+    <article class="cap">
+      <div class="top"><div class="ic">08</div><h3>Canvas Image Editor</h3></div>
+      <p>Layers, brush, crop, shapes, colour grading, eyedropper &amp; palettes. Worker processing; export <b>PNG / JPEG / WebP</b>. Fully offline.</p>
+    </article>
+    <article class="cap">
+      <div class="top"><div class="ic">09</div><h3>PDF Reader + Live Preview</h3></div>
+      <p>Read PDFs <b>beside your code</b>, and preview HTML in sandboxed Live Studio with a captured console &mdash; scripts can&rsquo;t reach the editor.</p>
+    </article>
+    <article class="cap">
+      <div class="top"><div class="ic">10</div><h3>PTY Terminal &amp; Ollama</h3></div>
+      <p>A real pseudo-terminal running your shell. Run <b>Ollama models</b> locally and insert generated code straight into the file at your cursor.</p>
+    </article>
+    <article class="cap key">
+      <div class="top"><div class="ic">11</div><h3>Extension Marketplace</h3></div>
+      <p><b>145 offline extensions</b> &mdash; languages, snippets, themes &amp; more. Checksum verification, publisher pinning &amp; rollback. <b>No extension code ever executes.</b></p>
+    </article>
+    <article class="cap">
+      <div class="top"><div class="ic">12</div><h3>Secure by Default</h3></div>
+      <p><b>0 telemetry &middot; 0 accounts.</b> ~9 MB install, workspace-validated file operations, and sensitive paths (keys, credentials) always excluded.</p>
+    </article>
+  </section>
+
+  <section class="bonus">
+    <div class="bt">ALSO BUILT IN</div>
+    <p><b>Calc</b> &mdash; programmer mode, no <b>eval</b> &nbsp;&middot;&nbsp; <b>Chronicle</b> &mdash; local project memory &amp; evidence search &nbsp;&middot;&nbsp;
+       <b>Command palette</b> (Ctrl+K) &nbsp;&middot;&nbsp; <b>Quick Open</b> (Ctrl+P) &nbsp;&middot;&nbsp; <b>Find in Files</b> &nbsp;&middot;&nbsp; 5 workspace themes</p>
+  </section>
+
+  <!-- ===== OS support tree ===== -->
+  <section class="os">
+    <div class="os-head">
+      <h2>One editor. <span class="u">Every OS.</span></h2>
+      <p>Pick your branch &mdash; the same offline editor everywhere</p>
+    </div>
+    <div class="trunk">
+      <div class="root-pill">TALOS CREST <span>v0.1.0</span></div>
+      <div class="stem"></div>
+      <div class="bar"></div>
+    </div>
+    <div class="branches">
+      <div class="branch">
+        <div class="branch-card">
+          <div class="b-root">Linux family<small>Any glibc &ge; 2.38 distro &mdash; Crest desktop</small></div>
+          <ul class="tree">
+            <li><b>Debian / Ubuntu</b><span class="tag">.deb</span><span class="sub">Debian package, x86_64</span></li>
+            <li><b>Arch-based</b><span class="tag">AppImage</span><span class="sub">Arch &amp; derivatives, portable AppImage</span></li>
+            <li><b>Gentoo</b><span class="tag">AppImage</span><span class="sub">AppImage, or build from source</span></li>
+            <li><b>Tails</b><span class="tag exp">EXPERIMENTAL</span><span class="sub">Persistent Storage folder as workspace</span></li>
+          </ul>
+        </div>
+      </div>
+      <div class="branch">
+        <div class="branch-card win">
+          <div class="b-root">Windows<small>Desktop &mdash; same Crest editor</small></div>
+          <ul class="tree">
+            <li><b>Windows x64</b><span class="tag">PORTABLE</span><span class="sub">Portable build, no install clutter</span></li>
+            <li><b>Local toolchains</b><span class="tag">PATH</span><span class="sub">Run &amp; build with tools already on PATH</span></li>
+            <li><b>Offline-first</b><span class="tag">0 TRACKING</span><span class="sub">No account, no cloud, no telemetry</span></li>
+          </ul>
+        </div>
+      </div>
+      <div class="branch">
+        <div class="branch-card droid">
+          <div class="b-root">Android family<small>Talos Pocket &mdash; Android edition</small></div>
+          <ul class="tree">
+            <li><b>Android</b><span class="tag">APK · API 24+</span><span class="sub">APK install on Android phones &amp; tablets</span></li>
+            <li><b>GrapheneOS</b><span class="tag">APK</span><span class="sub">Android-based &mdash; installs via the same APK</span></li>
+            <li><b>On-device run via Termux</b><span class="tag">LOCAL</span><span class="sub">Python, JavaScript, C, C++, Java &mdash; nothing uploaded</span></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <div class="foot-main">
+      <div class="lab">Built with</div>
+      <div class="txt">Rust &middot; Tauri 2 &middot; TypeScript &middot; CodeMirror 6 &middot; SQLite &middot; rusqlite &middot; QuickJS/RustPython-class engines on mobile</div>
+      <div class="lab">By the numbers</div>
+      <div class="txt">~38,000 lines TS + Rust &middot; 92 backend commands &middot; 106 git commits &middot; 317 JS + 104 Rust tests &middot; Linux x86_64 (.deb + AppImage, glibc &ge; 2.38) &middot; Windows x64 portable &middot; Android APK (API 24+) &middot; 56 runnable / 28 buildable / 30 with optional LSP configs</div>
+    </div>
+    <div class="qrbox">
+      <div class="qr">QR code</div>
+      <div class="who">Arman Babu Nadaf<br>Shriptrao Kadam Mahavidyalay</div>
+    </div>
+  </footer>
+
+</div>
+</body>
+</html>

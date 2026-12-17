@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=0.1.0
+Name=Talos Crest
+Comment=Offline-first code editor that proves its changes
+Exec=talos-gui %F
+Icon=com.talos.editor
+Terminal=false
+Categories=Development;IDE;TextEditor;
+Keywords=code;editor;offline;programming;
+MimeType=text/plain;inode/directory;
+StartupNotify=true
+StartupWMClass=talos-gui
