@@ -18,8 +18,10 @@ App ID: `com.talos.editor` · License: MIT · Homepage: https://github.com/an090
     `raw.githubusercontent.com/an090487-wq/Talos-Crest/main/...`, so they only
     resolve **after these files are committed and pushed to GitHub `main`**.
 - **Flatpak manifest** — `packaging/flatpak/com.talos.editor.yaml` (+ `.desktop`)
-  - Builds and installs locally (see below), GNOME 48 runtime (ships
+  - Builds and installs locally (see below), GNOME 51 runtime (ships
     `libwebkit2gtk-4.1`, which Tauri needs; the Freedesktop runtime does not).
+    Verified 2026-12-17: GNOME 51 provides `libwebkit2gtk-4.1.so.0.24.7`
+    (GNOME 48 went end-of-life 2026-03-24 and must not be used for Flathub).
 
 ## 1. .deb → GNOME Software / KDE Discover / Ubuntu App Center
 
@@ -41,7 +43,7 @@ Local build & test (uses the prebuilt `target/release/talos-gui` binary):
 
 ```sh
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-flatpak install -y --user flathub org.gnome.Platform/x86_64/48 org.gnome.Sdk/x86_64/48
+flatpak install -y --user flathub org.gnome.Platform/x86_64/51 org.gnome.Sdk/x86_64/51
 flatpak-builder --user --install --force-clean /tmp/flatpak-build packaging/flatpak/com.talos.editor.yaml
 flatpak run com.talos.editor
 ```
@@ -56,9 +58,9 @@ Before submitting to Flathub, convert the manifest to a **source build**
      (`cargo vendor` → generated `cargo-sources.json`),
    - a Node module to build the frontend offline
      (vendored `node_modules` from `app/`).
-3. Bump the runtime to the latest GNOME Platform that still ships
-   `libwebkit2gtk-4.1` (check with
-   `flatpak run --command=sh com.talos.editor -c 'ls /usr/lib | grep webkit'`).
+3. Keep the runtime on the latest GNOME Platform that still ships
+   `libwebkit2gtk-4.1` (currently 51; check with
+   `flatpak run --command=sh com.talos.editor -c 'find /usr -name "*webkit2gtk*"'`).
 4. Open a PR on https://github.com/flathub/flathub with the manifest at
    `com.talos.editor.yaml`; reviewers check the build, AppStream metadata,
    icon (512×512, installed as `com.talos.editor.png`), and screenshots.

@@ -10,7 +10,7 @@
 # node_modules sources) — see docs/STORE_SUBMISSION.md.
 app-id: com.talos.editor
 runtime: org.gnome.Platform
-runtime-version: '48'
+runtime-version: '51'
 sdk: org.gnome.Sdk
 command: talos-gui
 finish-args:

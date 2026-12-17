@@ -20,7 +20,10 @@
     "linux": {
       "deb": {
         "files": {
-          "/usr/share/metainfo/com.talos.editor.metainfo.xml": "metainfo/com.talos.editor.metainfo.xml"
+          "/usr/share/metainfo/com.talos.editor.metainfo.xml": "metainfo/com.talos.editor.metainfo.xml",
+          "/usr/share/doc/talos-crest/copyright": "../../LICENSE",
+          "/usr/share/icons/hicolor/512x512/apps/talos-crest.png": "icons/icon.png",
+          "/usr/share/icons/hicolor/512x512/apps/com.talos.editor.png": "icons/icon.png"
         }
       }
     }
