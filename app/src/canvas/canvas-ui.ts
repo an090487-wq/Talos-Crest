@@ -107,6 +107,7 @@ interface CanvasPage {
   height: number;
   layers: Layer[];
   history: BoundedHistory<Snapshot> | null;
+  notes: string;
 }
 
 type WorkerResult = ImageBitmap | Uint8Array | DecodedImage | string[];
@@ -137,6 +138,7 @@ let layers: Layer[] = [];
 let activeIndex = 0;
 let pages: CanvasPage[] = [];
 let activePage = 0;
+let presenting = false;
 let sourcePath: string | null = null;
 let svgSource: string | null = null;
 let zoom = 1;
@@ -315,7 +317,7 @@ function stashCurrentPage(): void {
 }
 
 function resetPages(name: string): void {
-  pages = [{ name, width, height, layers, history: null }];
+  pages = [{ name, width, height, layers, history: null, notes: "" }];
   activePage = 0;
 }
 
@@ -359,6 +361,10 @@ function renderPages(): void {
     list.appendChild(row);
   });
   $("canvas-page-count-panel").textContent = `${pages.length} page${pages.length === 1 ? "" : "s"}`;
+  const notesEl = $("canvas-page-notes") as HTMLTextAreaElement | null;
+  if (notesEl && document.activeElement !== notesEl) {
+    notesEl.value = pages[activePage]?.notes ?? "";
+  }
 }
 
 function cloneLayerForPage(layer: Layer): Layer {
@@ -390,7 +396,7 @@ function addPage(duplicate: boolean): void {
     ctx.fillRect(0, 0, width, height);
     pageLayers = [{ id: String(nextLayerId++), name: "Background", visible: true, opacity: 1, blendMode: "source-over" as BlendMode, canvas }];
   }
-  pages.push({ name, width, height, layers: pageLayers, history: null });
+  pages.push({ name, width, height, layers: pageLayers, history: null, notes: duplicate ? (pages[activePage]?.notes ?? "") : "" });
   loadPage(pages.length - 1, false);
   status(`Page ${pages.length} added.`);
 }
@@ -587,6 +593,10 @@ function familyKeyFor(value: string): string {
   return "sans";
 }
 
+function isKnownFontFamily(value: string): boolean {
+  return Object.prototype.hasOwnProperty.call(FONT_FAMILIES, value);
+}
+
 function syncObjectInspector(): void {
   const layer = layers[activeIndex];
   const v = layer?.vector;
@@ -615,7 +625,12 @@ function syncObjectInspector(): void {
     (select("obj-text-align")).value = v.align;
     (input("obj-color")).value = normalizeColor(v.color, "#59c7d4");
     (input("obj-font-size")).value = String(Math.round(v.fontSize));
-    (select("obj-font-family")).value = familyKeyFor(v.fontFamily);
+    const familyKey = familyKeyFor(v.fontFamily);
+    (select("obj-font-family")).value = isKnownFontFamily(familyKey) ? familyKey : "";
+    const customEl = $("obj-font-custom") as HTMLInputElement;
+    if (document.activeElement !== customEl) {
+      customEl.value = isKnownFontFamily(familyKey) ? "" : v.fontFamily;
+    }
     (select("obj-font-weight")).value = v.fontWeight;
   } else {
     (input("obj-fill")).value = normalizeColor(v.fill, "#59c7d4");
@@ -1438,7 +1453,30 @@ function clearTransientState(): void {
   exportPathEdited = false;
 }
 
+function setPresenting(on: boolean): void {
+  if (on && !pages.length) {
+    status("Open or create a document before presenting.");
+    return;
+  }
+  presenting = on;
+  $("canvas").classList.toggle("presenting", on);
+  if (on) {
+    fitZoom();
+    $("canvas").focus();
+    status(`Presenting slide ${activePage + 1} of ${pages.length}. Arrow keys navigate, Esc exits.`);
+  } else {
+    renderAll();
+  }
+}
+
+function presentStep(delta: number): void {
+  const next = Math.max(0, Math.min(pages.length - 1, activePage + delta));
+  if (next !== activePage) loadPage(next);
+}
+
 function closeCanvas(): void {
+  presenting = false;
+  $("canvas").classList.remove("presenting");
   openToken += 1;
   // Invalidate in-flight fallback transforms; a worker transform is rejected by
   // the pending-map cleanup below, but fallback promises are not in that map.
@@ -1452,6 +1490,8 @@ function closeCanvas(): void {
     layer.canvas.height = 0;
   }
   layers = [];
+  pages = [];
+  activePage = 0;
   width = height = 0;
   sourcePath = null;
   svgSource = null;
@@ -1645,9 +1685,15 @@ function strokeStyleColor(): string {
 
 const FONT_FAMILIES: Record<string, string> = {
   sans: "Inter, system-ui, sans-serif",
+  noto: "'Noto Sans', Inter, system-ui, sans-serif",
+  dejavu: "'DejaVu Sans', sans-serif",
+  liberation: "'Liberation Sans', Arial, sans-serif",
+  condensed: "'Liberation Sans Narrow', 'Arial Narrow', sans-serif",
   serif: "Georgia, 'Liberation Serif', 'Times New Roman', serif",
-  mono: "ui-monospace, 'Liberation Mono', Consolas, monospace",
+  dejavuSerif: "'DejaVu Serif', Georgia, serif",
+  mono: "ui-monospace, 'Liberation Mono', 'DejaVu Sans Mono', Consolas, monospace",
   display: "'Arial Black', Inter, system-ui, sans-serif",
+  script: "'URW Chancery L', 'Apple Chancery', cursive",
 };
 
 function textFont(v: VectorText): string {
@@ -2327,6 +2373,11 @@ function commitText(): void {
 }
 
 function onPointerDown(event: PointerEvent): void {
+  if (presenting && event.button === 0) {
+    event.preventDefault();
+    presentStep(event.shiftKey ? -1 : 1);
+    return;
+  }
   if (!layers.length || (event.button !== 0 && event.button !== 1)) return;
   eventShift = event.shiftKey;
   const point = canvasPoint(event);
@@ -2995,6 +3046,8 @@ function restoreSettings(): void {
   if (Number.isFinite(storedFont) && storedFont > 0) fontSize = Math.min(2000, storedFont);
   const storedFamily = getWindowValue("talos.canvas.font-family");
   if (storedFamily && FONT_FAMILIES[storedFamily]) fontFamily = FONT_FAMILIES[storedFamily];
+  const storedCustomFont = getWindowValue("talos.canvas.font-custom");
+  if (storedCustomFont) fontFamily = storedCustomFont;
   const storedWeight = getWindowValue("talos.canvas.font-weight");
   if (storedWeight && ["400", "600", "700", "800"].includes(storedWeight)) fontWeight = storedWeight;
   const storedTool = getWindowValue("talos.canvas.tool");
@@ -3029,7 +3082,11 @@ function restoreSettings(): void {
   input("canvas-brush-size").value = String(brushSize);
   input("canvas-opacity").value = String(brushOpacity);
   input("canvas-font-size").value = String(fontSize);
-  select("canvas-font-family").value = familyKeyFor(fontFamily);
+  {
+    const key = familyKeyFor(fontFamily);
+    select("canvas-font-family").value = isKnownFontFamily(key) ? key : "";
+    (input("canvas-font-custom")).value = isKnownFontFamily(key) ? "" : fontFamily;
+  }
   select("canvas-font-weight").value = fontWeight;
   input("canvas-show-grid").checked = gridVisible;
   input("canvas-grid-spacing").value = String(gridSpacing);
@@ -3225,6 +3282,11 @@ function initialize(): void {
   $("canvas-add-page").addEventListener("click", () => addPage(false));
   $("canvas-duplicate-page").addEventListener("click", () => addPage(true));
   $("canvas-delete-page").addEventListener("click", deleteCurrentPage);
+  $("canvas-page-notes").addEventListener("input", () => {
+    const page = pages[activePage];
+    if (page) page.notes = ($("canvas-page-notes") as HTMLTextAreaElement).value;
+  });
+  $("canvas-present").addEventListener("click", () => setPresenting(true));
   $("canvas-export-pdf").addEventListener("click", () => void exportPdf());
   // Object inspector wiring (editable text/shape layers).
   $("obj-text").addEventListener("input", () => {
@@ -3248,6 +3310,16 @@ function initialize(): void {
   $("obj-color").addEventListener("change", textProp((v) => { v.color = input("obj-color").value; }));
   $("obj-font-size").addEventListener("change", textProp((v) => { v.fontSize = Math.max(6, Math.min(2000, Number(input("obj-font-size").value) || v.fontSize)); }));
   $("obj-font-family").addEventListener("change", textProp((v) => { v.fontFamily = FONT_FAMILIES[select("obj-font-family").value] ?? FONT_FAMILIES.sans; }));
+  $("obj-font-custom").addEventListener("input", () => {
+    mutateActiveVector((v) => {
+      const name = input("obj-font-custom").value.trim();
+      if (v.kind === "text" && name) v.fontFamily = name;
+    }, "Edit text font", false);
+  });
+  $("obj-font-custom").addEventListener("change", () => {
+    const layer = activeLayer();
+    if (layer) pushHistory("Edit text font");
+  });
   $("obj-font-weight").addEventListener("change", textProp((v) => { v.fontWeight = select("obj-font-weight").value || "400"; }));
   const shapeProp = (apply: (v: VectorShape) => void) => (event: Event) => {
     mutateActiveVector((v) => { if (v.kind === "shape") apply(v); }, "Edit shape", event.type === "change");
@@ -3300,6 +3372,15 @@ function initialize(): void {
   select("canvas-font-family").addEventListener("change", () => {
     fontFamily = FONT_FAMILIES[select("canvas-font-family").value] ?? FONT_FAMILIES.sans;
     setWindowValue("talos.canvas.font-family", select("canvas-font-family").value);
+    setWindowValue("talos.canvas.font-custom", "");
+    input("canvas-font-custom").value = "";
+  });
+  input("canvas-font-custom").addEventListener("input", () => {
+    const name = input("canvas-font-custom").value.trim();
+    if (name) {
+      fontFamily = name;
+      setWindowValue("talos.canvas.font-custom", name);
+    }
   });
   select("canvas-font-weight").addEventListener("change", () => {
     fontWeight = select("canvas-font-weight").value || "400";
@@ -3525,12 +3606,29 @@ function initialize(): void {
     if (event.key === "Escape" && !escapeBlocked) {
       event.preventDefault();
       event.stopPropagation();
-      if ((tool === "crop" || tool === "select") && selection) {
+      if (presenting) {
+        setPresenting(false);
+      } else if ((tool === "crop" || tool === "select") && selection) {
         selection = null;
         drawSelection();
         status("Crop selection cleared.");
       } else {
         closeCanvas();
+      }
+      return;
+    }
+    if (presenting) {
+      const dialogOpen = dialog.open || ($("canvas-new-dialog") as HTMLDialogElement).open;
+      if (!dialogOpen && !interactiveTarget) {
+        if (event.key === "ArrowRight" || event.key === "PageDown" || event.key === " ") {
+          event.preventDefault();
+          event.stopPropagation();
+          presentStep(1);
+        } else if (event.key === "ArrowLeft" || event.key === "PageUp") {
+          event.preventDefault();
+          event.stopPropagation();
+          presentStep(-1);
+        }
       }
       return;
     }

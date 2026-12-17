@@ -732,3 +732,28 @@ test("shape bounds include stroke width and duplicate skips full-bleed offset", 
   assert.match(ui, /const pad = \(vector\.strokeWidth \|\| 0\) \/ 2;/);
   assert.match(ui, /const fullBleed = bounds\.width >= width \* 0\.98/);
 });
+
+test("presenter mode navigates pages by keyboard and click, Esc exits presenter first", () => {
+  const ui = readFileSync(resolve(appDir, "src/canvas/canvas-ui.ts"), "utf8");
+  assert.match(ui, /function setPresenting\(on: boolean\)/);
+  assert.match(ui, /function presentStep\(delta: number\)/);
+  assert.match(ui, /if \(presenting\) \{\s*setPresenting\(false\);/);
+  assert.match(ui, /event\.key === "ArrowRight" \|\| event\.key === "PageDown"/);
+  assert.match(ui, /if \(presenting && event\.button === 0\)/);
+  assert.match(ui, /pages = \[\];\s*activePage = 0;/);
+});
+
+test("custom font names are supported and persisted", () => {
+  const ui = readFileSync(resolve(appDir, "src/canvas/canvas-ui.ts"), "utf8");
+  assert.match(ui, /id="canvas-font-custom"|canvas-font-custom/);
+  assert.match(ui, /talos\.canvas\.font-custom/);
+  assert.match(ui, /obj-font-custom/);
+  assert.ok(!ui.includes("Object.hasOwn"));
+});
+
+test("expanded typeface presets resolve through FONT_FAMILIES", () => {
+  const ui = readFileSync(resolve(appDir, "src/canvas/canvas-ui.ts"), "utf8");
+  for (const key of ["noto", "dejavu", "liberation", "condensed", "dejavuSerif", "script"]) {
+    assert.match(ui, new RegExp(`${key}:`));
+  }
+});

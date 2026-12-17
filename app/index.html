@@ -682,6 +682,9 @@
       .canvas-two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
       #canvas-layers { display: flex; flex-direction: column; gap: 4px; min-height: 96px; max-height: 280px; overflow: auto; padding: 4px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); }
       #canvas-pages { display: flex; flex-direction: column; gap: 4px; max-height: 180px; overflow: auto; padding: 4px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); }
+      #canvas.presenting #canvas-header, #canvas.presenting #canvas-tools, #canvas.presenting #canvas-inspector { display: none; }
+      #canvas.presenting #canvas-body { grid-template-columns: 1fr; }
+      #canvas.presenting #canvas-viewport { background: #000; cursor: pointer; }
       .canvas-page-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 8px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text); font-size: var(--font-sm); text-align: left; }
       .canvas-page-row:hover { background: var(--panel); }
       .canvas-page-row.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
@@ -1892,6 +1895,7 @@
         <button id="canvas-redo" type="button" class="mini" disabled title="Redo (Ctrl+Shift+Z)">Redo</button>
         <button id="canvas-compare-toggle" type="button" class="mini" title="Compare with a captured baseline">Compare</button>
         <button id="canvas-inspector-toggle" type="button" class="mini" title="Show or hide properties" aria-pressed="true">Properties</button>
+        <button id="canvas-present" type="button" class="mini" title="Present slides fullscreen (arrow keys navigate, Esc exits)">▶ Present</button>
         <button id="canvas-zoom-out" type="button" class="mini" title="Zoom out (Ctrl+-)" aria-label="Zoom out">−</button>
         <button id="canvas-fit" type="button" class="mini" title="Fit image to screen (Ctrl+0)">Fit</button>
         <button id="canvas-zoom-in" type="button" class="mini" title="Zoom in (Ctrl++)" aria-label="Zoom in">+</button>
@@ -1957,6 +1961,7 @@
               <button id="canvas-duplicate-page" type="button" class="mini" title="Duplicate this page">Duplicate page</button>
               <button id="canvas-delete-page" type="button" class="mini">Delete page</button>
             </div>
+            <label>Page notes <textarea id="canvas-page-notes" rows="2" placeholder="Speaker notes for this page…" aria-label="Page notes"></textarea></label>
           </section>
           <section class="canvas-section">
             <header><h3>Layers</h3><span id="canvas-layer-count-panel" class="muted">0 layers</span></header>
@@ -1988,7 +1993,8 @@
             <div id="canvas-object-common" class="hidden">
               <label>Color <input id="obj-color" type="color" aria-label="Text color" /></label>
               <label>Font size <input id="obj-font-size" type="number" min="6" max="2000" step="1" aria-label="Font size" /></label>
-              <label>Font <select id="obj-font-family" aria-label="Font family"><option value="sans">Sans</option><option value="serif">Serif</option><option value="mono">Mono</option><option value="display">Display</option></select></label>
+              <label>Custom font <input id="obj-font-custom" type="text" placeholder="Installed font name, e.g. Comic Sans MS" aria-label="Custom font name" /></label>
+              <label>Font <select id="obj-font-family" aria-label="Font family"><option value="sans">Sans</option><option value="noto">Noto Sans</option><option value="dejavu">DejaVu Sans</option><option value="liberation">Liberation Sans</option><option value="condensed">Condensed</option><option value="serif">Serif</option><option value="dejavuSerif">DejaVu Serif</option><option value="mono">Mono</option><option value="display">Display</option><option value="script">Script</option></select></label>
               <label>Weight <select id="obj-font-weight" aria-label="Font weight"><option value="400">Regular</option><option value="600">Semibold</option><option value="700">Bold</option><option value="800">Extra bold</option></select></label>
             </div>
             <div id="canvas-object-geometry" class="hidden">
@@ -2109,7 +2115,8 @@
             <label>Opacity % <input id="canvas-opacity" type="number" min="1" max="100" value="100" aria-label="Brush opacity" /></label>
             <label>Fill tolerance <input id="canvas-fill-tolerance" type="number" min="0" max="255" value="32" aria-label="Paint bucket tolerance" /></label>
             <label>Font <input id="canvas-font-size" type="number" min="6" max="2000" value="20" aria-label="Text font size" /></label>
-            <label>Typeface <select id="canvas-font-family" aria-label="Text typeface"><option value="sans">Sans</option><option value="serif">Serif</option><option value="mono">Mono</option><option value="display">Display</option></select></label>
+            <label>Custom font <input id="canvas-font-custom" type="text" placeholder="Installed font name" aria-label="Custom typeface name" /></label>
+            <label>Typeface <select id="canvas-font-family" aria-label="Text typeface"><option value="sans">Sans</option><option value="noto">Noto Sans</option><option value="dejavu">DejaVu Sans</option><option value="liberation">Liberation Sans</option><option value="condensed">Condensed</option><option value="serif">Serif</option><option value="dejavuSerif">DejaVu Serif</option><option value="mono">Mono</option><option value="display">Display</option><option value="script">Script</option></select></label>
             <label>Weight <select id="canvas-font-weight" aria-label="Text weight"><option value="400">Regular</option><option value="600">Semibold</option><option value="700">Bold</option><option value="800">Extra bold</option></select></label>
             <label class="canvas-two-col">Fill shapes <input id="canvas-shape-filled" type="checkbox" /></label>
             <label>Polygon sides <input id="canvas-shape-sides" type="number" min="3" max="24" value="6" aria-label="Polygon sides" /></label>
