@@ -17,11 +17,22 @@ App ID: `com.talos.editor` · License: MIT · Homepage: https://github.com/an090
   - Captured from the real app at 1280×688. The URLs in the metainfo point at
     `raw.githubusercontent.com/an090487-wq/Talos-Crest/main/...`, so they only
     resolve **after these files are committed and pushed to GitHub `main`**.
-- **Flatpak manifest** — `packaging/flatpak/com.talos.editor.yaml` (+ `.desktop`)
-  - Builds and installs locally (see below), GNOME 51 runtime (ships
-    `libwebkit2gtk-4.1`, which Tauri needs; the Freedesktop runtime does not).
-    Verified 2026-12-17: GNOME 51 provides `libwebkit2gtk-4.1.so.0.24.7`
-    (GNOME 48 went end-of-life 2026-03-24 and must not be used for Flathub).
+- **Flatpak manifest (local)** — `packaging/flatpak/com.talos.editor.yaml` (+ `.desktop`)
+  - Packages the prebuilt `target/release/talos-gui` binary for local testing.
+  - GNOME 51 runtime (ships `libwebkit2gtk-4.1`, which Tauri needs; the
+    Freedesktop runtime does not). Verified 2026-12-17: GNOME 51 provides
+    `libwebkit2gtk-4.1.so.0.24.7` (GNOME 48 went end-of-life 2026-03-24 and
+    must not be used for Flathub).
+- **Flathub submission manifest (source build)** — `packaging/flathub/`
+  - `com.talos.editor.yaml` — builds from git tag `v0.1.0` with vendored
+    Rust crates (`cargo-sources.json`, offline) and an offline npm cache
+    (`node-sources.json`). Rust 1.99.1 and Node 22.23.4 toolchains are
+    bundled as pinned archives, installed to staging, and stripped before
+    the app is finished (the GNOME SDK ships neither).
+  - Validated 2026-12-17: full source build succeeds locally
+    (`flatpak-builder --user --install`), installed app is 20.5 MB on
+    GNOME 51 with no toolchain remnants, and `flatpak-builder-lint`
+    reports no errors.
 
 ## 1. .deb → GNOME Software / KDE Discover / Ubuntu App Center
 
@@ -35,11 +46,14 @@ centers show Talos Crest with photos when a user installs the package or adds
 a repository that serves it. There is no central "submit a .deb" form for
 GNOME Software — distribution is via the package itself / a repo, or Flathub
 (below). Ubuntu App Center additionally accepts Snap/.deb submissions through
-the publisher dashboard if you want a store listing there.
+the publisher dashboard if you want a store listing there. Note: Ubuntu App
+Center shows sideloaded .debs as "potentially unsafe / unknown publisher"
+regardless of metadata; the publisher name and licence appear properly in
+GNOME Software/KDE Discover (AppStream) and on Flathub.
 
 ## 2. Flatpak → Flathub (the main Linux store listing)
 
-Local build & test (uses the prebuilt `target/release/talos-gui` binary):
+Local test build (prebuilt binary):
 
 ```sh
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
@@ -48,22 +62,45 @@ flatpak-builder --user --install --force-clean /tmp/flatpak-build packaging/flat
 flatpak run com.talos.editor
 ```
 
-Before submitting to Flathub, convert the manifest to a **source build**
-(Flathub does not accept prebuilt binaries):
+Submit the source-build manifest in `packaging/flathub/` (per
+https://docs.flathub.org/docs/for-app-authors/submission):
 
-1. Tag a release in `an090487-wq/Talos-Crest` (e.g. `v0.1.0`).
-2. In the submission repo (`flathub/com.talos.editor`), replace the `file`
-   source with a `git` source at that tag, and add:
-   - a Rust module built offline from vendored crates
-     (`cargo vendor` → generated `cargo-sources.json`),
-   - a Node module to build the frontend offline
-     (vendored `node_modules` from `app/`).
-3. Keep the runtime on the latest GNOME Platform that still ships
-   `libwebkit2gtk-4.1` (currently 51; check with
-   `flatpak run --command=sh com.talos.editor -c 'find /usr -name "*webkit2gtk*"'`).
-4. Open a PR on https://github.com/flathub/flathub with the manifest at
-   `com.talos.editor.yaml`; reviewers check the build, AppStream metadata,
-   icon (512×512, installed as `com.talos.editor.png`), and screenshots.
+1. Fork https://github.com/flathub/flathub with *"Copy the master branch
+   only"* **unchecked**.
+2. Clone your fork's `new-pr` branch and create a submission branch from it.
+3. Copy `com.talos.editor.yaml`, `cargo-sources.json` and
+   `node-sources.json` from `packaging/flathub/` into the fork root,
+   commit and push.
+4. Open a pull request against the **`new-pr`** base branch (not `master`),
+   title: **"Add com.talos.editor"**. Explain the permissions in the PR:
+   `--filesystem=home` because an editor must open, save and watch files in
+   place; the app itself needs no network and has no telemetry.
+5. When reviewers are ready, comment `bot, build` for a test build.
+
+Before submitting, re-run locally (docs recommend building with
+`org.flatpak.Builder`):
+
+```sh
+flatpak run --command=flathub-build org.flatpak.Builder --install \
+  packaging/flathub/com.talos.editor.yaml
+flatpak run --command=flatpak-builder-lint org.flatpak.Builder \
+  manifest packaging/flathub/com.talos.editor.yaml
+```
+
+Regenerating after dependency changes:
+
+- Bump the `tag`/`commit` in the manifest's git source to a new release tag.
+- `flatpak-cargo-generator Cargo.lock -o packaging/flathub/cargo-sources.json`
+- Node sources **must** be generated from a clean copy of `package.json` +
+  `package-lock.json` with no `node_modules/` directory present — otherwise
+  the generator misclassifies installed packages as local sources and omits
+  them: `flatpak-node-generator npm <clean-copy>/package-lock.json --no-xdg-layout -o packaging/flathub/node-sources.json`
+- Build from a path without spaces (the generated node patch script breaks
+  otherwise).
+
+Known limitations: x86_64 only for now (pinned x86_64 toolchain archives);
+aarch64 support means adding arm64 Rust/Node archives and arch-conditional
+sources to the manifest.
 
 ## 3. After pushing screenshots
 
